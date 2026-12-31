@@ -1,0 +1,496 @@
+<template>
+  <scroll-view class="page-scroll" scroll-y="true">
+    <view class="page">
+      <!-- Hero -->
+      <view class="hero">
+        <!-- <view class="hero-brand">
+          <image class="hero-logo" src="/static/logo.png" mode="aspectFit"></image>
+          <text class="hero-brand-name">游鹍</text>
+        </view>
+        <view class="hero-badge">
+          <text class="hero-badge-text">中英双语 · 沉浸式</text>
+        </view> -->
+        <text class="hero-sub">唐诗、宋词、元曲、诗经、国学经典一站式学习</text>
+        <view v-if="hasDaily" class="hero-poem" @click="goLesson(dailyLessonId)">
+          <view class="dp-head">
+            <view class="dp-badge">
+              <text class="dp-badge-text">每日推荐</text>
+            </view>
+            <view class="dp-speak" :class="speaking ? 'playing' : ''" @click.stop="toggleSpeak">
+              <text class="dp-speak-text" :class="speaking ? 'playing-text' : ''">{{ speaking ? '停止' : '朗读' }}</text>
+            </view>
+          </view>
+          <view class="dp-body">
+            <view class="dp-main">
+              <text class="dp-title">《{{ dailyTitle }}》</text>
+              <text class="dp-author">{{ dailyAuthor }}</text>
+              <view class="poem-cn">
+                <text v-for="(ln, i) in poemLines" :key="i" class="poem-cn-line">{{ ln }}</text>
+              </view>
+            </view>
+            <image v-if="dailyCover.length > 0" class="dp-cover" :src="dailyCover" mode="aspectFill"></image>
+          </view>
+        </view>
+      </view>
+
+      <!-- 课程卡 -->
+      <view class="section">
+        <view class="section-header">
+          <text class="section-title">国学启蒙</text>
+          <text class="section-more" @click="goCourses">全部 ›</text>
+        </view>
+        <view v-if="courses.length == 0" class="empty">
+          <text class="empty-text">暂无学习内容</text>
+        </view>
+        <view v-else class="course-list">
+          <view
+            v-for="c in courses"
+            :key="c.id"
+            class="course-item"
+            @click="goCourseDetail(c.id)"
+          >
+            <image class="cover" :src="c.cover" mode="aspectFill"></image>
+            <view class="info">
+              <text class="course-title">{{ c.title }}</text>
+              <text class="course-desc">{{ c.description }}</text>
+              <view class="course-meta">
+                <text class="tag" :class="c.language == 'en' ? 'tag-lang-en' : 'tag-lang-zh'">{{ c.language == 'en' ? 'EN' : '中文' }}</text>
+                <text class="lessons-count">收录{{ c.poemCount }} 首</text>
+              </view>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+  </scroll-view>
+</template>
+
+<script setup lang="uts">
+import { Course, DailyPoem } from '@/common/types.uts'
+import { initLocalDb, getCourses, getTodayDailyPoem } from '@/common/local-db.uts'
+import { splitDailyLines, authorLine, numStr } from '@/common/poem.uts'
+import { isTTSAvailable, speakText, stopTTS } from '@/common/tts.uts'
+import { getTtsRate } from '@/common/tts-settings.uts'
+
+// 初始化本地数据库（安装包内置种子数据 → 本地持久化存储）
+initLocalDb()
+
+const courses = ref<Course[]>([] as Course[])
+const speaking = ref(false)
+
+function loadCourses() : void {
+  const all = getCourses()
+  const list : Course[] = [] as Course[]
+  for (let i = 0; i < all.length && i < 4; i++) list.push(all[i])
+  courses.value = list
+}
+loadCourses()
+
+/** 今日推荐：全部唐诗随机抽取，一轮内不重复 */
+const dailyPoem = ref<DailyPoem | null>(getTodayDailyPoem())
+
+onShow(() : void => {
+  dailyPoem.value = getTodayDailyPoem()
+})
+
+const hasDaily = computed<boolean>(() : boolean => {
+  return dailyPoem.value != null
+})
+
+const dailyLessonId = computed<number>(() : number => {
+  const p = dailyPoem.value
+  return p == null ? 0 : p.lessonId
+})
+
+const dailyTitle = computed<string>(() : string => {
+  const p = dailyPoem.value
+  return p == null ? '' : p.title
+})
+
+const dailyCover = computed<string>(() : string => {
+  const p = dailyPoem.value
+  return p == null ? '' : p.cover
+})
+
+const dailyAuthor = computed<string>(() : string => {
+  const p = dailyPoem.value
+  if (p == null) return ''
+  return authorLine(p.author, p.dynasty)
+})
+
+const poemLines = computed<string[]>(() : string[] => {
+  const p = dailyPoem.value
+  if (p == null) return [] as string[]
+  const src = p.ttsText.length > 0 ? p.ttsText : p.text
+  return splitDailyLines(src)
+})
+
+// ---------- 每日推荐朗读：优先 TTS（跟随全局语速），不可用时回退随包朗读音频 ----------
+let audioCtx : InnerAudioContext | null = null
+let speechRun = 0
+
+function stopSpeak() : void {
+  speechRun += 1
+  speaking.value = false
+  stopTTS()
+  const ctx = audioCtx
+  audioCtx = null
+  if (ctx != null) {
+    try {
+      ctx!.stop()
+    } catch (e) { /* 忽略 */ }
+    try {
+      ctx!.destroy()
+    } catch (e) { /* 忽略 */ }
+  }
+}
+
+function playDailyAudio(p : DailyPoem) : void {
+  if (p.audio.length == 0) {
+    speaking.value = false
+    uni.showToast({ title: '当前内容暂无朗读音频', icon: 'none' })
+    return
+  }
+  try {
+    const ctx = uni.createInnerAudioContext()
+    audioCtx = ctx
+    ctx.src = p.audio
+    ctx.onPlay(() => {
+      speaking.value = true
+    })
+    ctx.onEnded(() => {
+      stopSpeak()
+    })
+    ctx.onError((err) => {
+      console.log('[home] audio error', err)
+      stopSpeak()
+      uni.showToast({ title: '朗读音频播放失败', icon: 'none' })
+    })
+    speaking.value = true
+    ctx.play()
+  } catch (e) {
+    console.log('[home] speak failed', e)
+    stopSpeak()
+    uni.showToast({ title: '当前设备暂不支持朗读', icon: 'none' })
+  }
+}
+
+function toggleSpeak() : void {
+  if (speaking.value) {
+    stopSpeak()
+    return
+  }
+  const p = dailyPoem.value
+  if (p == null) return
+  stopSpeak()
+  speechRun += 1
+  const token = speechRun
+  if (isTTSAvailable()) {
+    const parts : string[] = [] as string[]
+    if (p.title.length > 0) parts.push(p.title)
+    let meta = ''
+    if (p.dynasty.length > 0) meta += p.dynasty
+    if (p.author.length > 0) {
+      if (meta.length > 0) meta += ' '
+      meta += p.author
+    }
+    if (meta.length > 0) parts.push(meta)
+    const poemText = p.ttsText.length > 0 ? p.ttsText : p.text
+    if (poemText.length > 0) parts.push(poemText)
+    let full = ''
+    for (let i = 0; i < parts.length; i++) {
+      if (full.length > 0) full += '，'
+      full += parts[i]
+    }
+    if (full.length > 0) {
+      speaking.value = true
+      speakText(full, 'zh-CN', getTtsRate(), () : void => {
+        if (token == speechRun) speaking.value = false
+      }, (msg : string) : void => {
+        if (token != speechRun) return
+        speaking.value = false
+        // TTS 不可用时回退播放随包内置朗读音频
+        playDailyAudio(p)
+      })
+      return
+    }
+  }
+  playDailyAudio(p)
+}
+
+// ---------- 页面跳转 ----------
+function goLesson(lessonId : number) : void {
+  if (lessonId <= 0) return
+  stopSpeak()
+  uni.navigateTo({ url: '/pages/lesson-detail/index?id=' + numStr(lessonId) })
+}
+
+function goCourseDetail(id : number) : void {
+  stopSpeak()
+  uni.navigateTo({ url: '/pages/course-detail/index?id=' + numStr(id) })
+}
+
+function goCourses() : void {
+  stopSpeak()
+  uni.switchTab({ url: '/pages/courses/index' })
+}
+
+onShow(() : void => {
+  loadCourses()
+})
+
+onHide(() : void => {
+  stopSpeak()
+})
+
+onUnload(() : void => {
+  stopSpeak()
+})
+</script>
+
+<style>
+.page-scroll {
+  flex: 1;
+  background-color: #f8faf6;
+}
+.page {
+  padding-bottom: 20px;
+}
+
+/* Hero */
+.hero {
+  margin: 12px;
+  padding-top: 24px;
+  padding-bottom: 18px;
+  padding-left: 18px;
+  padding-right: 18px;
+  background-image: linear-gradient(135deg, #f0f7f0, #e8f5e9);
+  border-radius: 12px;
+}
+.hero-brand {
+  flex-direction: row;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.hero-logo {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+.hero-brand-name {
+  margin-left: 8px;
+  font-size: 24px;
+  font-weight: bold;
+  color: #1f2937;
+  letter-spacing: 2px;
+}
+.hero-badge {
+  align-self: flex-start;
+  background-color: #ffffff;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  padding-left: 10px;
+  padding-right: 10px;
+  border-radius: 10px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+}
+.hero-badge-text {
+  color: #389e0d;
+  font-size: 11px;
+}
+.hero-sub {
+  margin-top: 6px;
+  font-size: 13px;
+  color: #6b7280;
+}
+.hero-poem {
+  margin-top: 18px;
+  background-color: rgba(255, 255, 255, 0.6);
+  border-radius: 8px;
+  padding-top: 14px;
+  padding-bottom: 14px;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+.dp-head {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 7px;
+}
+.dp-badge {
+  background-color: #389e0d;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  padding-left: 8px;
+  padding-right: 8px;
+  border-radius: 8px;
+}
+.dp-badge-text {
+  color: #ffffff;
+  font-size: 11px;
+}
+.dp-speak {
+  background-color: #ffffff;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  border-radius: 13px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  padding-left: 11px;
+  padding-right: 11px;
+}
+.dp-speak.playing {
+  background-color: #389e0d;
+  border-color: #389e0d;
+}
+.dp-speak-text {
+  font-size: 12px;
+  color: #389e0d;
+}
+.dp-speak-text.playing-text {
+  color: #ffffff;
+}
+.dp-body {
+  flex-direction: row;
+  align-items: flex-start;
+}
+.dp-main {
+  flex: 1;
+  min-width: 0;
+}
+.dp-cover {
+  width: 80px;
+  height: 80px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  margin-left: 12px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #d9e7d9;
+  background-color: #e8f5e9;
+}
+.dp-title {
+  font-size: 16px;
+  font-weight: bold;
+  color: #1f2937;
+  text-align: center;
+}
+.dp-author {
+  margin-top: 3px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: #6b7280;
+  text-align: center;
+}
+.poem-cn {
+  margin-top: 0;
+}
+.poem-cn-line {
+  font-family: KaiTi, STKaiti, serif;
+  font-size: 15px;
+  line-height: 30px;
+  color: #2e7d32;
+  text-align: center;
+}
+
+/* 课程列表 */
+.section {
+  margin-top: 20px;
+  margin-left: 12px;
+  margin-right: 12px;
+}
+.section-header {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.section-title {
+  font-size: 16px;
+  font-weight: bold;
+  color: #1f2937;
+}
+.section-more {
+  font-size: 12px;
+  color: #52c41a;
+}
+.course-item {
+  flex-direction: row;
+  background-color: #ffffff;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.05);
+  margin-bottom: 10px;
+}
+.cover {
+  width: 110px;
+  height: 90px;
+  flex-shrink: 0;
+  background-color: #e5e7eb;
+}
+.info {
+  flex: 1;
+  min-width: 0;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  padding-left: 12px;
+  padding-right: 12px;
+  justify-content: center;
+}
+.course-title {
+  font-size: 15px;
+  font-weight: bold;
+  color: #1f2937;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  lines: 1;
+}
+.course-desc {
+  margin-top: 3px;
+  font-size: 12px;
+  color: #9ca3af;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  lines: 1;
+}
+.course-meta {
+  margin-top: 6px;
+  flex-direction: row;
+  align-items: center;
+}
+.tag {
+  font-size: 10px;
+  padding-top: 1px;
+  padding-bottom: 1px;
+  padding-left: 6px;
+  padding-right: 6px;
+  border-radius: 3px;
+  margin-right: 6px;
+}
+.tag-lang-zh {
+  background-color: #f6ffed;
+  color: #389e0d;
+}
+.tag-lang-en {
+  background-color: #e6f7ff;
+  color: #1890ff;
+}
+.lessons-count {
+  font-size: 11px;
+  color: #9ca3af;
+}
+.empty {
+  padding-top: 60px;
+  padding-bottom: 60px;
+  align-items: center;
+}
+.empty-text {
+  font-size: 13px;
+  color: #bbbbbb;
+}
+</style>

@@ -1,0 +1,243 @@
+<template>
+  <view class="line-view">
+    <view v-if="currentPage.length == 0" class="empty-text">
+      <text class="empty-text-t">本诗无内容</text>
+    </view>
+
+    <view v-else>
+      <view
+        v-for="(block, bi) in currentPage"
+        :key="pageKey + '-' + bi"
+        class="line-block"
+      >
+        <view class="line-rows">
+          <view v-for="(row, ri) in block.rows" :key="'r' + ri" class="char-row">
+            <view
+              v-for="(c, ci) in row.chars"
+              :key="'c' + ri + '-' + ci"
+              class="char-card"
+              :class="c.seq >= 0 && c.seq == highlightSeq ? 'reading' : ''"
+              @click="onChar(c)"
+            >
+              <text class="char-pinyin">{{ c.pinyin }}</text>
+              <view class="mizigrid">
+                <view class="mi-line mi-h"></view>
+                <view class="mi-line mi-v"></view>
+                <view class="mi-line mi-d1"></view>
+                <view class="mi-line mi-d2"></view>
+                <text class="char-hanzi">{{ c.ch }}</text>
+              </view>
+            </view>
+            <text v-if="row.punct.length > 0" class="row-punct">{{ row.punct }}</text>
+          </view>
+        </view>
+      </view>
+
+      <ViewPager :current="current" :total="total" @change="onPageChange" />
+    </view>
+  </view>
+</template>
+
+<script setup lang="uts">
+import { Poem } from '@/common/types.uts'
+import { PoemChar, PoemBlock, buildPoemBlocks, paginatePoemBlocks } from '@/common/poem.uts'
+import ViewPager from './ViewPager.uvue'
+
+const emit = defineEmits(['charClick'])
+const props = defineProps({
+  poem: {
+    type: Object as PropType<Poem>,
+    required: true
+  },
+  pinyin: {
+    type: Array as PropType<string[]>,
+    default: () : string[] => [] as string[]
+  },
+  maxCharsPerRow: {
+    type: Number,
+    default: 7
+  },
+  rowsPerPage: {
+    type: Number,
+    default: 6
+  },
+  highlightSeq: {
+    type: Number,
+    default: -1
+  }
+})
+
+const page = ref(0)
+
+const pages = computed<PoemBlock[][]>(() : PoemBlock[][] => {
+  const p = props.poem
+  if (p == null) return [[]] as PoemBlock[][]
+  return paginatePoemBlocks(buildPoemBlocks(p.displayText, props.pinyin, props.maxCharsPerRow), props.rowsPerPage)
+})
+
+const total = computed<number>(() : number => {
+  const n = pages.value.length
+  return n > 1 ? n : 1
+})
+
+const current = computed<number>(() : number => {
+  const max = total.value - 1
+  return page.value > max ? max : page.value
+})
+
+const currentPage = computed<PoemBlock[]>(() : PoemBlock[] => {
+  const list = pages.value
+  const idx = current.value
+  if (idx < 0 || idx >= list.length) return [] as PoemBlock[]
+  return list[idx]
+})
+
+const pageKey = computed<string>(() : string => {
+  const p = props.poem
+  const id = p == null ? '' : p.id.toString()
+  return id + '-' + current.value.toString()
+})
+
+watch((): number => props.poem.id, () => {
+  page.value = 0
+})
+
+watch((): number => props.highlightSeq, (seq : number) => {
+  if (seq == null || seq < 0) return
+  const list = pages.value
+  for (let i = 0; i < list.length; i++) {
+    const blocks = list[i]
+    let hit = false
+    for (let b = 0; b < blocks.length && !hit; b++) {
+      const rows = blocks[b].rows
+      for (let r = 0; r < rows.length && !hit; r++) {
+        const chars = rows[r].chars
+        for (let c = 0; c < chars.length; c++) {
+          if (chars[c].seq == seq) {
+            hit = true
+            break
+          }
+        }
+      }
+    }
+    if (hit) {
+      if (i != page.value) page.value = i
+      return
+    }
+  }
+})
+
+function onPageChange(p : number) : void {
+  page.value = p
+}
+
+function onChar(c : PoemChar) : void {
+  emit('charClick', c)
+}
+</script>
+
+<style>
+.empty-text-t {
+  font-size: 13px;
+  color: #9ca3af;
+}
+
+.line-block {
+  background-color: #fffdf6;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e8e0c8;
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 10px;
+}
+.line-rows {
+  flex-direction: column;
+}
+.char-row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  margin-bottom: 8px;
+}
+
+.char-card {
+  width: 56px;
+  margin-right: 8px;
+  align-items: center;
+}
+.char-card.reading .mizigrid {
+  border-color: #52c41a;
+  background-color: #f6ffed;
+  border-style: solid;
+  box-shadow: 0 0 0 2px rgba(82, 196, 26, 0.18);
+}
+.char-card.reading .char-hanzi {
+  color: #237804;
+}
+.char-pinyin {
+  font-size: 10px;
+  color: #2e7d32;
+  height: 15px;
+  line-height: 15px;
+  text-align: center;
+}
+.mizigrid {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-width: 1px;
+  border-style: dashed;
+  border-color: #a5c9a8;
+  border-radius: 5px;
+  background-color: #ffffff;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.mi-line {
+  position: absolute;
+  background-color: rgba(46, 125, 50, 0.16);
+}
+.mi-h {
+  left: 0;
+  right: 0;
+  top: 27px;
+  height: 1px;
+}
+.mi-v {
+  top: 0;
+  bottom: 0;
+  left: 27px;
+  width: 1px;
+}
+.mi-d1 {
+  width: 1px;
+  height: 79px;
+  left: 27px;
+  top: -11px;
+  transform: rotate(45deg);
+}
+.mi-d2 {
+  width: 1px;
+  height: 79px;
+  left: 27px;
+  top: -11px;
+  transform: rotate(-45deg);
+}
+.char-hanzi {
+  position: relative;
+  z-index: 1;
+  font-family: KaiTi, STKaiti, serif;
+  font-size: 32px;
+  line-height: 34px;
+  color: #1f1a14;
+}
+.row-punct {
+  margin-bottom: 10px;
+  font-family: KaiTi, STKaiti, serif;
+  font-size: 32px;
+  line-height: 34px;
+  color: #1f1a14;
+}
+</style>

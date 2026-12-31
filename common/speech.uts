@@ -1,0 +1,327 @@
+/**
+ * 离线语音搜索（Android 系统「设备端」语音识别）
+ *
+ * 设计原则：完全离线，不联网、不上传音频。
+ *  - Android 12（API 31）及以上：使用 SpeechRecognizer.createOnDeviceSpeechRecognizer 创建
+ *    设备端识别器，并设置 EXTRA_PREFER_OFFLINE = true，识别过程只在本机完成；
+ *    需要系统设置中已安装中文离线语音包（部分机型自带，部分需在「设置-语音识别」中下载一次）。
+ *  - Android 13（API 33）及以上：先通过 SpeechRecognizer.isOnDeviceRecognitionAvailable 判断
+ *    本机是否具备离线识别能力；不具备时直接提示改用键盘输入，不退回到联网识别。
+ *  - 非 Android 平台 / 低版本系统：不支持，界面引导用户使用键盘输入。
+ *
+ * 权限：语音搜索需要麦克风权限（android.permission.RECORD_AUDIO），
+ *       仅在用户主动点击麦克风按钮时动态申请；其余联网、存储等权限仍全部禁用。
+ */
+let _onPartial : ((text : string) => void) | null = null
+let _onResult : ((text : string) => void) | null = null
+let _onError : ((msg : string) => void) | null = null
+let _listening : boolean = false
+
+// #ifdef APP-ANDROID
+import SpeechRecognizer from 'android.speech.SpeechRecognizer'
+import RecognitionListener from 'android.speech.RecognitionListener'
+import RecognizerIntent from 'android.speech.RecognizerIntent'
+import Intent from 'android.content.Intent'
+import Bundle from 'android.os.Bundle'
+import Manifest from 'android.Manifest'
+import Build from 'android.os.Build'
+
+let recognizer : SpeechRecognizer | null = null
+let listener : VoiceListener | null = null
+let activeSession : Int = 0
+let sessionSeq : Int = 0
+let pendingPermissionSession : Int = 0
+
+class VoiceListener implements RecognitionListener {
+  session : Int = 0
+
+  constructor(session : Int) {
+    this.session = session
+  }
+
+  override onReadyForSpeech(params : Bundle) : void {
+  }
+
+  override onBeginningOfSpeech() : void {
+  }
+
+  override onRmsChanged(rmsdB : Float) : void {
+  }
+
+  override onBufferReceived(buffer : ByteArray) : void {
+  }
+
+  override onEndOfSpeech() : void {
+  }
+
+  override onEvent(eventType : Int, params : Bundle) : void {
+  }
+
+  override onEndOfSegmentedSession() : void {
+  }
+
+  override onSegmentResults(segmentResults : Bundle) : void {
+  }
+
+  override onLanguageDetection(results : Bundle) : void {
+  }
+
+  override onPartialResults(partialResults : Bundle) : void {
+    if (this.session != activeSession || !_listening) return
+    const text = extractFirstResult(partialResults)
+    if (text.length == 0) return
+    const cb = _onPartial
+    if (cb != null) cb(text)
+  }
+
+  override onResults(results : Bundle) : void {
+    if (this.session != activeSession) return
+    const text = extractFirstResult(results)
+    const onResult = _onResult
+    finishSession()
+    if (text.length > 0) {
+      if (onResult != null) onResult(text)
+    } else {
+      const onError = _onError
+      if (onError != null) onError('没有听清，请再说一次')
+    }
+  }
+
+  override onError(error : Int) : void {
+    if (this.session != activeSession) return
+    const code = error
+    const onError = _onError
+    finishSession()
+    if (onError != null) onError(mapErrorMessage(code))
+  }
+}
+
+function mapErrorMessage(code : Int) : string {
+  if (code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) return '需要麦克风权限才能语音搜索，请在系统设置中允许录音权限'
+  if (code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) return '没有听到声音，请点击麦克风再说一次'
+  if (code == SpeechRecognizer.ERROR_NO_MATCH) return '没有听清，请再说一次'
+  if (code == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) return '语音识别正忙，请稍后再试'
+  if (code == SpeechRecognizer.ERROR_AUDIO) return '麦克风不可用，请检查是否被其他应用占用'
+  if (code == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || code == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
+    return '本机未安装离线中文语音包，请在系统语音设置中下载后重试'
+  }
+  if (code == SpeechRecognizer.ERROR_NETWORK || code == SpeechRecognizer.ERROR_NETWORK_TIMEOUT || code == SpeechRecognizer.ERROR_SERVER) {
+    return '当前仅支持离线语音识别，请确认已下载离线语音包'
+  }
+  return '语音识别失败（' + code.toString() + '），请改用键盘输入'
+}
+
+function extractFirstResult(bundle : Bundle | null) : string {
+  if (bundle == null) return ''
+  try {
+    const list = bundle!.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+    if (list != null && list!.size > 0) {
+      const first = list!.get(0)
+      if (first == null) return ''
+      return (first as string).trim()
+    }
+  } catch (e) {
+    console.log('[speech] extract result failed', e)
+  }
+  return ''
+}
+
+function clearCallbacks() : void {
+  _onPartial = null
+  _onResult = null
+  _onError = null
+}
+
+function destroyRecognizer() : void {
+  const rec = recognizer
+  recognizer = null
+  listener = null
+  _listening = false
+  if (rec != null) {
+    try {
+      rec!.setRecognitionListener(null)
+    } catch (e) { /* 忽略 */ }
+    try {
+      rec!.cancel()
+    } catch (e) { /* 忽略 */ }
+    try {
+      rec!.destroy()
+    } catch (e) { /* 忽略 */ }
+  }
+}
+
+/** 正常结束（识别成功 / 出错）：销毁识别器并保留对回调的引用顺序由调用方处理 */
+function finishSession() : void {
+  activeSession = -1
+  destroyRecognizer()
+  clearCallbacks()
+}
+
+function failVoice(msg : string) : void {
+  activeSession = -1
+  destroyRecognizer()
+  const cb = _onError
+  clearCallbacks()
+  if (cb != null) cb(msg)
+}
+
+function beginListening() : void {
+  if (!_listening) return
+  const ctx = UTSAndroid.getAppContext()
+  if (ctx == null) {
+    failVoice('离线语音识别启动失败，请使用键盘输入')
+    return
+  }
+  if (Build.VERSION.SDK_INT < 31) {
+    failVoice('当前系统版本较低，无法使用离线语音搜索，请使用键盘输入')
+    return
+  }
+  try {
+    const rec = SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx!)
+    if (rec == null) {
+      failVoice('当前设备未安装离线语音识别服务，请使用键盘输入')
+      return
+    }
+    recognizer = rec
+    const l = new VoiceListener(activeSession)
+    listener = l
+    rec!.setRecognitionListener(l)
+    const intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+    intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+    intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, 'zh-CN')
+    intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, 'zh-CN')
+    intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+    intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+    intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+    rec!.startListening(intent)
+  } catch (e) {
+    console.log('[speech] start failed', e)
+    failVoice('离线语音识别启动失败，请使用键盘输入')
+  }
+}
+// #endif
+
+/** 当前设备是否支持离线语音搜索 */
+export function isVoiceSearchAvailable() : boolean {
+  // #ifdef APP-ANDROID
+  try {
+    if (Build.VERSION.SDK_INT < 31) return false
+    const ctx = UTSAndroid.getAppContext()
+    if (ctx == null) return false
+    if (Build.VERSION.SDK_INT >= 33) {
+      return SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx!)
+    }
+    return SpeechRecognizer.isRecognitionAvailable(ctx!)
+  } catch (e) {
+    console.log('[speech] check available failed', e)
+    return false
+  }
+  // #endif
+  // #ifndef APP-ANDROID
+  return false
+  // #endif
+}
+
+/** 当前是否正在聆听 */
+export function isVoiceListening() : boolean {
+  return _listening
+}
+
+/**
+ * 开始一次语音搜索。
+ * 回调都可能在主线程触发：onPartial 为实时中间结果，onResult 为最终结果，onError 为失败提示。
+ */
+export function startVoiceSearch(
+  onPartial : (text : string) => void,
+  onResult : (text : string) => void,
+  onError : (msg : string) => void
+) : void {
+  // #ifdef APP-ANDROID
+  // 取消上一次未结束的识别
+  activeSession = -1
+  destroyRecognizer()
+  clearCallbacks()
+
+  _onPartial = onPartial
+  _onResult = onResult
+  _onError = onError
+
+  if (!isVoiceSearchAvailable()) {
+    failVoice('当前设备未安装离线语音识别服务，请使用键盘输入')
+    return
+  }
+
+  sessionSeq += 1
+  const session = sessionSeq
+  activeSession = session
+  _listening = true
+
+  const activity = UTSAndroid.getUniActivity()
+  if (activity == null) {
+    failVoice('离线语音识别启动失败，请使用键盘输入')
+    return
+  }
+  const permissions : string[] = [Manifest.permission.RECORD_AUDIO]
+  if (UTSAndroid.checkSystemPermissionGranted(activity, permissions)) {
+    beginListening()
+    return
+  }
+  pendingPermissionSession = session
+  UTSAndroid.requestSystemPermission(activity!, permissions, (allRight : boolean, grantedList : string[]) => {
+    if (pendingPermissionSession != session || activeSession != session) return
+    if (allRight) {
+      beginListening()
+    } else {
+      failVoice('需要麦克风权限才能语音搜索，请在系统设置中允许录音权限')
+    }
+  }, (doNotAskAgain : boolean, deniedList : string[]) => {
+    if (pendingPermissionSession != session || activeSession != session) return
+    failVoice('需要麦克风权限才能语音搜索，请在系统设置中允许录音权限')
+  })
+  // #endif
+  // #ifndef APP-ANDROID
+  onError('当前平台暂不支持离线语音搜索，请使用键盘输入')
+  // #endif
+}
+
+/** 结束收音并等待最终识别结果（不主动取消识别） */
+export function stopVoiceSearch() : void {
+  // #ifdef APP-ANDROID
+  const rec = recognizer
+  if (rec != null && _listening) {
+    try {
+      rec!.stopListening()
+    } catch (e) { /* 忽略 */ }
+  }
+  // #endif
+}
+
+/** 立即取消识别（不再触发任何回调） */
+export function cancelVoiceSearch() : void {
+  // #ifdef APP-ANDROID
+  activeSession = -1
+  pendingPermissionSession = 0
+  destroyRecognizer()
+  clearCallbacks()
+  // #endif
+}
+
+/** 归一化语音识别结果：去掉首尾空白与标点，便于直接检索 */
+export function cleanVoiceText(raw : string) : string {
+  let s = raw.trim()
+  const marks = "，。！？、；：,.!?;:＂“”‘’\"'（）()《》 \t\r\n"
+  let start = 0
+  let end = s.length
+  while (start < end && marks.includes(s.charAt(start))) start++
+  while (end > start && marks.includes(s.charAt(end - 1))) end--
+  s = s.substring(start, end)
+  // 常见口语前缀：「搜索 / 查找 / 我要听」
+  const prefixes : string[] = ['帮我搜索', '帮我查找', '搜索一下', '查找一下', '搜索', '查找', '我要听', '我想听', '找一下']
+  for (let i = 0; i < prefixes.length; i++) {
+    if (s.startsWith(prefixes[i])) {
+      s = s.substring(prefixes[i].length).trim()
+      break
+    }
+  }
+  return s
+}

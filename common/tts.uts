@@ -1,0 +1,260 @@
+/**
+ * 语音朗读（离线，调用系统自带 TTS 引擎）
+ * Android：android.speech.tts.TextToSpeech 原生能力
+ * 其它平台：不支持时由界面友好降级
+ */
+
+let _onEnd : (() => void) | null = null
+let _onError : ((msg : string) => void) | null = null
+let _speaking : boolean = false
+
+// #ifdef APP-ANDROID
+import TextToSpeech from 'android.speech.tts.TextToSpeech'
+import OnInitListener from 'android.speech.tts.TextToSpeech.OnInitListener'
+import Locale from 'java.util.Locale'
+
+let ttsEngine : TextToSpeech | null = null
+let ttsReady : boolean = false
+let ttsInit : boolean = false
+let ttsFailed : boolean = false
+let pendingText : string = ''
+let pendingLang : string = 'zh-CN'
+let pendingRate : number = 0.85
+let pollTimer : number = -1
+let speakToken : number = 0
+
+class TtsInitListener implements OnInitListener {
+  override onInit(status : Int) : void {
+    if (status == TextToSpeech.SUCCESS) {
+      ttsReady = true
+      ttsFailed = false
+      if (pendingText.length > 0) {
+        const t = pendingText
+        const lang = pendingLang
+        const rate = pendingRate
+        pendingText = ''
+        startNativeSpeak(t, lang, rate)
+      }
+    } else {
+      ttsFailed = true
+      ttsReady = false
+      failPending('当前设备未找到可用的语音引擎')
+    }
+  }
+}
+
+function failPending(msg : string) : void {
+  if (pendingText.length > 0 || _speaking) {
+    pendingText = ''
+    _speaking = false
+    const cb = _onError
+    _onEnd = null
+    _onError = null
+    if (cb != null) cb(msg)
+  }
+}
+
+function clearPoll() : void {
+  if (pollTimer >= 0) {
+    clearInterval(pollTimer)
+    pollTimer = -1
+  }
+}
+
+function ensureEngine() : void {
+  if (ttsInit) return
+  ttsInit = true
+  try {
+    const context = UTSAndroid.getAppContext()
+    if (context == null) {
+      ttsFailed = true
+      return
+    }
+    ttsEngine = new TextToSpeech(context!, new TtsInitListener())
+  } catch (e) {
+    ttsFailed = true
+    console.log('[tts] init failed', e)
+  }
+}
+
+function setEngineLang(lang : string) : boolean {
+  const engine = ttsEngine
+  if (engine == null) return false
+  try {
+    // 使用 BCP 47 语言标签构造 Locale，避免已废弃的双参构造器
+    let tag = 'zh-CN'
+    if (lang.startsWith('en')) tag = 'en-US'
+    const res = engine.setLanguage(Locale.forLanguageTag(tag))
+    if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+      // 英文语音不可用时回退中文，中文不可用时回退默认语言
+      if (lang.startsWith('en')) {
+        const res2 = engine.setLanguage(Locale.forLanguageTag('zh-CN'))
+        return res2 != TextToSpeech.LANG_MISSING_DATA && res2 != TextToSpeech.LANG_NOT_SUPPORTED
+      }
+      return false
+    }
+    return true
+  } catch (e) {
+    return false
+  }
+}
+
+function startNativeSpeak(text : string, lang : string, rate : number) : void {
+  const engine = ttsEngine
+  if (engine == null) return
+  const ok = setEngineLang(lang)
+  if (!ok) {
+    _speaking = false
+    const cb = _onError
+    _onEnd = null
+    _onError = null
+    if (cb != null) cb('当前设备暂不支持所选语言的语音朗读')
+    return
+  }
+  try {
+    engine.setSpeechRate(rate.toFloat())
+  } catch (e) {
+    // 语速设置失败时沿用默认语速
+  }
+  clearPoll()
+  const token = speakToken
+  const result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, 'yk_' + token.toString())
+  if (result != TextToSpeech.SUCCESS) {
+    _speaking = false
+    const cb = _onError
+    _onEnd = null
+    _onError = null
+    if (cb != null) cb('朗读失败')
+    return
+  }
+  pollTimer = setInterval(() => {
+    if (token != speakToken) return
+    const eng = ttsEngine
+    if (eng == null) return
+    let speakingNow = false
+    try {
+      speakingNow = eng.isSpeaking()
+    } catch (e) {
+      speakingNow = false
+    }
+    if (!speakingNow) {
+      clearPoll()
+      if (token != speakToken) return
+      _speaking = false
+      const cb = _onEnd
+      _onEnd = null
+      _onError = null
+      if (cb != null) cb()
+    }
+  }, 160)
+}
+// #endif
+
+let webToken : number = 0
+
+/** 当前环境是否支持语音朗读 */
+export function isTTSAvailable() : boolean {
+  // #ifdef APP-ANDROID
+  ensureEngine()
+  return !ttsFailed
+  // #endif
+  // #ifdef WEB
+  try {
+    return window.speechSynthesis != null
+  } catch (e) {
+    return false
+  }
+  // #endif
+  // #ifndef APP-ANDROID
+  // #ifndef WEB
+  return false
+  // #endif
+  // #endif
+}
+
+/** 设置 TTS 引擎的语言与语速（兼容旧接口） */
+export function setTTSSettings(lang : string, rate : number) : void {
+  // no-op on non-android
+}
+
+/** 开始朗读（会先停止上一次朗读） */
+export function speakText(text : string, lang : string, rate : number, onEnd : () => void, onError : (msg : string) => void) : void {
+  // #ifdef APP-ANDROID
+  if (text.length == 0) return
+  ensureEngine()
+  if (ttsFailed) {
+    onError('当前设备暂不支持语音朗读')
+    return
+  }
+  speakToken += 1
+  clearPoll()
+  _onEnd = onEnd
+  _onError = onError
+  _speaking = true
+  if (!ttsReady) {
+    pendingText = text
+    pendingLang = lang
+    pendingRate = rate
+    return
+  }
+  startNativeSpeak(text, lang, rate)
+  // #endif
+  // #ifdef WEB
+  if (text.length == 0) return
+  try {
+    const synth = window.speechSynthesis
+    if (synth == null) {
+      onError('当前环境暂不支持语音朗读')
+      return
+    }
+    webToken += 1
+    const token = webToken
+    synth.cancel()
+    const u = new SpeechSynthesisUtterance(text)
+    u.lang = lang
+    u.rate = rate
+    u.onend = () : void => {
+      if (token != webToken) return
+      onEnd()
+    }
+    u.onerror = (e : SpeechSynthesisErrorEvent) : void => {
+      if (token != webToken) return
+      if (e.error == 'interrupted' || e.error == 'canceled') return
+      onError('语音朗读失败')
+    }
+    synth.speak(u)
+  } catch (e) {
+    onError('当前环境暂不支持语音朗读')
+  }
+  // #endif
+  // #ifndef APP-ANDROID
+  // #ifndef WEB
+  onError('当前环境暂不支持语音朗读')
+  // #endif
+  // #endif
+}
+
+/** 停止朗读（不触发回调） */
+export function stopTTS() : void {
+  // #ifdef APP-ANDROID
+  speakToken += 1
+  pendingText = ''
+  clearPoll()
+  _onEnd = null
+  _onError = null
+  _speaking = false
+  const engine = ttsEngine
+  if (engine != null) {
+    try {
+      engine.stop()
+    } catch (e) { /* 忽略 */ }
+  }
+  // #endif
+  // #ifdef WEB
+  webToken += 1
+  try {
+    const synth = window.speechSynthesis
+    if (synth != null) synth.cancel()
+  } catch (e) { /* 忽略 */ }
+  // #endif
+}

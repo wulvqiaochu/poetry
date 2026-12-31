@@ -1,0 +1,769 @@
+<template>
+  <scroll-view class="page-scroll" scroll-y="true">
+    <view class="page">
+      <!-- 页头 -->
+      <view class="ex-head">
+        <view class="ex-title-row">
+          <text class="ex-title">寻找知识</text>
+          <text class="ex-badge">免登录</text>
+        </view>
+        <text class="ex-sub">输入诗词标题，从本地内置诗库检索原文，仅保存在本机</text>
+      </view>
+
+      <!-- 搜索栏 -->
+      <view class="ex-search">
+        <input
+          class="ex-input"
+          :value="keyword"
+          placeholder="例如：将进酒"
+          confirm-type="search"
+          @input="onKeywordInput"
+          @confirm="onConfirm"
+        />
+        <view class="ex-mic" @click="toggleVoiceSearch">
+          <image class="ex-mic-icon" :class="voiceListening ? 'listening' : ''" :src="voiceIcon" mode="aspectFit"></image>
+        </view>
+        <view class="ex-go" :class="goDisabled ? 'disabled' : ''" @click="doSearch('')">
+          <text class="ex-go-text">{{ goText }}</text>
+        </view>
+      </view>
+      <view v-if="voiceTip.length > 0" class="ex-tip">
+        <text class="ex-tip-text" :class="voiceTipOk ? 'listening-text' : ''">{{ voiceTip }}</text>
+      </view>
+
+      <!-- 最近查找（本地缓存） -->
+      <view v-if="history.length > 0 && !hasResult && !loading" class="ex-history">
+        <view class="his-head">
+          <text class="his-label">最近查找（已缓存）</text>
+          <text class="his-clear" @click="clearCache">清空缓存</text>
+        </view>
+        <view class="his-tags">
+          <view v-for="h in history" :key="h" class="his-tag" @click="useHistory(h)">
+            <text class="his-tag-text">{{ h }}</text>
+          </view>
+        </view>
+      </view>
+
+      <view v-if="loading" class="ex-loading">
+        <text class="ex-loading-text">正在检索本地诗库…</text>
+      </view>
+
+      <!-- 检索结果 -->
+      <view v-if="hasResult" class="ex-result">
+        <view class="res-head">
+          <view class="res-title">
+            <text class="res-title-text">《{{ resultPoem.title }}》</text>
+          </view>
+          <view class="res-meta">
+            <text class="res-meta-text">{{ resultMeta }}</text>
+            <text v-if="fromCache" class="cache-badge">本地缓存</text>
+          </view>
+        </view>
+
+        <view class="res-tabs">
+          <view class="res-tab" :class="tab == 'poem' ? 'active' : ''" @click="setTab('poem')">
+            <text class="res-tab-text" :class="tab == 'poem' ? 'active-text' : ''">诗词</text>
+          </view>
+          <view class="res-tab" :class="tab == 'speaking' ? 'active' : ''" @click="setTab('speaking')">
+            <text class="res-tab-text" :class="tab == 'speaking' ? 'active-text' : ''">口语跟读</text>
+          </view>
+        </view>
+
+        <!-- 诗词 -->
+        <view v-if="tab == 'poem'" class="res-body">
+          <PoemViewer :key="resultPoem.id" :poem="resultPoem" @charClick="openChar" />
+        </view>
+
+        <!-- 口语跟读 -->
+        <view v-else class="res-body">
+          <view class="sp-title">
+            <text class="sp-title-text">跟读：{{ resultPoem.title }}</text>
+          </view>
+          <view class="sp-text">
+            <view v-for="(line, li) in speakingLines" :key="li" class="sp-line">
+              <text
+                v-for="(c, ci) in line.chars"
+                :key="ci"
+                class="sp-char"
+                :class="c.seq >= 0 && c.seq == activeSeq ? 'active' : ''"
+              >{{ c.ch }}</text>
+            </view>
+          </view>
+          <view class="sp-actions">
+            <view class="btn-tts" @click="speakPoem">
+              <text class="btn-tts-text">{{ activeSeq >= 0 ? '⏹ 停止朗读' : '🔊 听标准音' }}</text>
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <view v-if="!hasResult && !loading && history.length == 0" class="ex-empty">
+        <text class="ex-empty-text">输入一首诗词的标题</text>
+        <text class="ex-empty-sub">例如：静夜思、春晓、登鹳雀楼</text>
+      </view>
+
+      <!-- 单字卡片弹窗 -->
+      <CharacterModal
+        :visible="charModalVisible"
+        :char="charModalChar"
+        :vocabularies="charModalVocabularies"
+        :contextPinyin="charModalPinyin"
+        :contextSay="charModalSay"
+        @close="closeCharModal"
+      />
+    </view>
+  </scroll-view>
+</template>
+
+<script setup lang="uts">
+import { Poem, Vocabulary, CharClickPayload } from '@/common/types.uts'
+import { initLocalDb, findPoemByKeyword } from '@/common/local-db.uts'
+import { isPunctuation, poemSpeechText } from '@/common/poem.uts'
+import { isTTSAvailable, speakText, stopTTS } from '@/common/tts.uts'
+import { getTtsRate } from '@/common/tts-settings.uts'
+import { isVoiceSearchAvailable, startVoiceSearch, cancelVoiceSearch, cleanVoiceText } from '@/common/speech.uts'
+import PoemViewer from '@/components/poem/PoemViewer.uvue'
+import CharacterModal from '@/components/poem/CharacterModal.uvue'
+
+type SpeakChar = {
+  ch : string
+  seq : number
+}
+type SpeakLine = {
+  chars : SpeakChar[]
+}
+
+function emptyPoem() : Poem {
+  return {
+    id: 0,
+    lessonId: 0,
+    title: '',
+    author: '',
+    dynasty: '',
+    language: 'zh',
+    text: '',
+    displayText: '',
+    translation: '',
+    annotation: '',
+    ttsText: '',
+    coverImage: '',
+    dailyRecommended: false,
+    vocabularies: [] as Vocabulary[],
+    pinyin: [] as string[],
+    fixes: [],
+  } as Poem
+}
+
+initLocalDb()
+
+const HISTORY_KEY = 'poem_lookup_history_v1'
+const MAX_CACHE = 20
+
+const keyword = ref('')
+const loading = ref(false)
+const result = ref<Poem | null>(null)
+const fromCache = ref(false)
+const tab = ref('poem')
+const activeSeq = ref(-1)
+const history = ref<string[]>([] as string[])
+const voiceListening = ref(false)
+const voiceTip = ref('')
+const voiceTipOk = ref(false)
+
+const ttsAvailable = isTTSAvailable()
+
+// 单字弹窗
+const charModalVisible = ref(false)
+const charModalChar = ref('')
+const charModalPinyin = ref('')
+const charModalSay = ref('')
+const charModalVocabularies = ref<Vocabulary[]>([] as Vocabulary[])
+
+let speakRun = 0
+let speakTimer = -1
+let speakTotal = 0
+
+const hasResult = computed<boolean>(() : boolean => result.value != null)
+
+const resultPoem = computed<Poem>(() : Poem => {
+  const p = result.value
+  return p == null ? emptyPoem() : p
+})
+
+const resultMeta = computed<string>(() : string => {
+  const p = resultPoem.value
+  let s = ''
+  if (p.dynasty.length > 0) s += p.dynasty
+  if (p.author.length > 0) {
+    if (s.length > 0) s += ' · '
+    s += p.author
+  }
+  return s
+})
+
+const goDisabled = computed<boolean>(() : boolean => keyword.value.trim().length == 0 || loading.value)
+
+const goText = computed<string>(() : string => loading.value ? '检索中…' : '查找')
+
+function buildSpeakLines(text : string) : SpeakLine[] {
+  const lines : SpeakLine[] = [] as SpeakLine[]
+  const rawLines = text.split('\n')
+  let seq = 0
+  for (let li = 0; li < rawLines.length; li++) {
+    const raw = rawLines[li]
+    const chars : SpeakChar[] = [] as SpeakChar[]
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw.charAt(i)
+      if (ch == '\r') continue
+      if (isPunctuation(ch)) {
+        chars.push({ ch: ch, seq: -1 } as SpeakChar)
+      } else {
+        chars.push({ ch: ch, seq: seq } as SpeakChar)
+        seq += 1
+      }
+    }
+    if (chars.length > 0) lines.push({ chars: chars } as SpeakLine)
+  }
+  return lines
+}
+
+const speakingLines = computed<SpeakLine[]>(() : SpeakLine[] => buildSpeakLines(resultPoem.value.displayText))
+
+function countReadable(text : string) : number {
+  let n = 0
+  for (let i = 0; i < text.length; i++) {
+    if (!isPunctuation(text.charAt(i))) n += 1
+  }
+  return n
+}
+
+// ---------- 本地缓存 / 历史 ----------
+function readHistory() : string[] {
+  try {
+    const raw = uni.getStorageSync(HISTORY_KEY)
+    if (typeof raw == 'string' && (raw as string).length > 0) {
+      const arr = JSON.parse<string[]>(raw as string)
+      if (arr != null) return arr
+    }
+  } catch (e) {
+    console.log('[explore] readHistory failed', e)
+  }
+  return [] as string[]
+}
+
+function writeHistory(list : string[]) : void {
+  try {
+    uni.setStorageSync(HISTORY_KEY, JSON.stringify(list))
+  } catch (e) {
+    console.log('[explore] writeHistory failed', e)
+  }
+}
+
+function clearCache() : void {
+  try {
+    uni.removeStorageSync(HISTORY_KEY)
+  } catch (e) { /* 忽略 */ }
+  history.value = [] as string[]
+}
+
+function pushHistory(title : string) : void {
+  const next : string[] = [] as string[]
+  next.push(title)
+  const cur = history.value
+  for (let i = 0; i < cur.length; i++) {
+    if (cur[i] != title && next.length < MAX_CACHE) next.push(cur[i])
+  }
+  history.value = next
+  writeHistory(next)
+}
+
+// ---------- 朗读 / 跟读计时 ----------
+function clearSpeakTimer() : void {
+  if (speakTimer >= 0) {
+    clearInterval(speakTimer)
+    speakTimer = -1
+  }
+}
+
+function stopSpeak() : void {
+  speakRun += 1
+  clearSpeakTimer()
+  stopTTS()
+  activeSeq.value = -1
+}
+
+// ---------- 检索 ----------
+function onKeywordInput(e : UniInputEvent) : void {
+  keyword.value = e.detail.value
+  voiceTip.value = ''
+}
+
+function doSearch(titleArg : string) : void {
+  const title = (titleArg.length > 0 ? titleArg : keyword.value).trim()
+  if (title.length == 0 || loading.value) return
+  keyword.value = title
+  stopSpeak()
+  const cached = history.value.includes(title)
+  loading.value = true
+  const poem = findPoemByKeyword(title)
+  if (poem == null) {
+    loading.value = false
+    uni.showToast({ title: '未找到该诗词，请确认标题是否正确', icon: 'none' })
+    return
+  }
+  result.value = poem
+  fromCache.value = cached
+  tab.value = 'poem'
+  loading.value = false
+  pushHistory(title)
+}
+
+function onConfirm(e : UniInputConfirmEvent) : void {
+  keyword.value = e.detail.value
+  doSearch('')
+}
+
+function useHistory(title : string) : void {
+  keyword.value = title
+  doSearch(title)
+}
+
+const voiceIcon = computed<string>(() : string => {
+  return voiceListening.value ? '/static/icons/ic-mic-active.png' : '/static/icons/ic-mic.png'
+})
+
+function stopVoice() : void {
+  cancelVoiceSearch()
+  voiceListening.value = false
+}
+
+/** 离线语音搜索：识别出的诗词标题直接检索本地诗库 */
+function toggleVoiceSearch() : void {
+  if (voiceListening.value) {
+    stopVoice()
+    voiceTip.value = ''
+    return
+  }
+  if (!isVoiceSearchAvailable()) {
+    voiceTipOk.value = false
+    voiceTip.value = '当前设备未安装离线语音识别服务，请使用键盘输入'
+    return
+  }
+  voiceTipOk.value = true
+  voiceTip.value = '正在聆听，请说出诗词名称…'
+  voiceListening.value = true
+  startVoiceSearch((partial : string) : void => {
+    if (!voiceListening.value) return
+    voiceTip.value = '正在聆听：' + partial
+  }, (text : string) : void => {
+    voiceListening.value = false
+    const title = cleanVoiceText(text)
+    if (title.length == 0) {
+      voiceTipOk.value = false
+      voiceTip.value = '没有听清，请点击麦克风再说一次'
+      return
+    }
+    keyword.value = title
+    voiceTipOk.value = true
+    voiceTip.value = '已识别：“' + title + '”'
+    doSearch(title)
+  }, (msg : string) : void => {
+    voiceListening.value = false
+    voiceTipOk.value = false
+    voiceTip.value = msg
+  })
+}
+
+function setTab(key : string) : void {
+  tab.value = key
+}
+
+// ---------- 朗读 / 跟读 ----------
+function speakPoem() : void {
+  if (activeSeq.value >= 0) {
+    stopSpeak()
+    return
+  }
+  if (!hasResult.value) return
+  const text = poemSpeechText(resultPoem.value)
+  if (text.length == 0) return
+  if (!ttsAvailable) {
+    uni.showToast({ title: '当前环境暂不支持语音朗读', icon: 'none' })
+    return
+  }
+  stopSpeak()
+  speakRun += 1
+  const token = speakRun
+  const curRate = getTtsRate()
+  speakTotal = countReadable(text)
+  activeSeq.value = 0
+  let cursor = 0
+  let per = Math.round(240 / (curRate > 0 ? curRate : 1))
+  if (per < 60) per = 60
+  if (per > 600) per = 600
+  speakTimer = setInterval(() => {
+    if (token != speakRun) return
+    cursor += 1
+    if (cursor >= speakTotal) {
+      clearSpeakTimer()
+      return
+    }
+    activeSeq.value = cursor
+  }, per)
+  speakText(text, 'zh-CN', curRate, () => {
+    if (token != speakRun) return
+    clearSpeakTimer()
+    activeSeq.value = -1
+  }, (msg : string) => {
+    if (token != speakRun) return
+    clearSpeakTimer()
+    activeSeq.value = -1
+    uni.showToast({ title: msg, icon: 'none' })
+  })
+}
+
+// ---------- 单字弹窗 ----------
+function openChar(payload : CharClickPayload) : void {
+  if (payload.char.length == 0) return
+  charModalChar.value = payload.char
+  charModalPinyin.value = payload.contextPinyin
+  charModalSay.value = payload.contextSay
+  charModalVisible.value = true
+}
+
+function closeCharModal() : void {
+  charModalVisible.value = false
+}
+
+onLoad(() : void => {
+  history.value = readHistory()
+})
+
+onUnload(() : void => {
+  cancelVoiceSearch()
+  stopSpeak()
+})
+</script>
+
+<style>
+.page-scroll {
+  flex: 1;
+  background-color: #f8faf6;
+}
+.page {
+  padding-top: 12px;
+  padding-bottom: 30px;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+
+.ex-head {
+  padding-top: 6px;
+  padding-bottom: 10px;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+.ex-title-row {
+  flex-direction: row;
+  align-items: center;
+}
+.ex-title {
+  font-size: 20px;
+  font-weight: bold;
+  color: #1f2937;
+}
+.ex-badge {
+  margin-left: 6px;
+  background-color: #f6ffed;
+  color: #389e0d;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  font-size: 10px;
+  padding-top: 1px;
+  padding-bottom: 1px;
+  padding-left: 7px;
+  padding-right: 7px;
+  border-radius: 10px;
+}
+.ex-sub {
+  margin-top: 5px;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.ex-search {
+  flex-direction: row;
+  align-items: center;
+  background-color: #ffffff;
+  border-radius: 8px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  padding-left: 12px;
+  padding-right: 6px;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.04);
+}
+.ex-input {
+  flex: 1;
+  font-size: 14px;
+  height: 32px;
+}
+.ex-mic {
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  margin-left: 6px;
+}
+.ex-mic-icon {
+  width: 20px;
+  height: 20px;
+}
+.ex-mic-icon.listening {
+  opacity: 0.55;
+}
+.ex-go {
+  margin-left: 6px;
+  background-image: linear-gradient(135deg, #52c41a, #389e0d);
+  padding-top: 7px;
+  padding-bottom: 7px;
+  padding-left: 13px;
+  padding-right: 13px;
+  border-radius: 6px;
+}
+.ex-go.disabled {
+  opacity: 0.5;
+}
+.ex-go-text {
+  color: #ffffff;
+  font-size: 13px;
+}
+
+.ex-tip {
+  margin-top: 6px;
+  margin-left: 4px;
+  margin-right: 4px;
+}
+.ex-tip-text {
+  font-size: 11px;
+  color: #9ca3af;
+}
+.ex-tip-text.listening-text {
+  color: #389e0d;
+}
+
+.ex-loading {
+  padding-top: 60px;
+  padding-bottom: 60px;
+  align-items: center;
+}
+.ex-loading-text {
+  color: #9ca3af;
+  font-size: 13px;
+}
+.ex-history {
+  margin-top: 12px;
+}
+.his-head {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  padding-left: 4px;
+  padding-right: 4px;
+  padding-bottom: 5px;
+}
+.his-label {
+  font-size: 12px;
+  color: #6b7280;
+}
+.his-clear {
+  font-size: 11px;
+  color: #9ca3af;
+}
+.his-tags {
+  flex-direction: row;
+  flex-wrap: wrap;
+  padding-left: 2px;
+  padding-right: 2px;
+}
+.his-tag {
+  background-color: #ffffff;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #d9e6d9;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  padding-left: 10px;
+  padding-right: 10px;
+  border-radius: 12px;
+  margin-right: 7px;
+  margin-bottom: 7px;
+}
+.his-tag-text {
+  color: #2e7d32;
+  font-size: 12px;
+}
+
+.ex-result {
+  margin-top: 12px;
+  background-color: #ffffff;
+  border-radius: 10px;
+  padding: 12px;
+}
+.res-head {
+  padding-bottom: 8px;
+  border-bottom-width: 1px;
+  border-bottom-style: solid;
+  border-bottom-color: #f1f5f1;
+}
+.res-title-text {
+  font-size: 17px;
+  font-weight: bold;
+  color: #1f2937;
+}
+.res-meta {
+  margin-top: 4px;
+  flex-direction: row;
+  align-items: center;
+}
+.res-meta-text {
+  font-size: 12px;
+  color: #6b7280;
+}
+.cache-badge {
+  margin-left: 6px;
+  background-color: #f6ffed;
+  color: #389e0d;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  font-size: 10px;
+  padding-left: 5px;
+  padding-right: 5px;
+  border-radius: 4px;
+}
+.res-tabs {
+  flex-direction: row;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  margin-bottom: 10px;
+}
+.res-tab {
+  font-size: 13px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  padding-left: 13px;
+  padding-right: 13px;
+  border-radius: 12px;
+  background-color: #f3f7f3;
+  margin-right: 6px;
+  margin-bottom: 6px;
+}
+.res-tab.active {
+  background-image: linear-gradient(135deg, #52c41a, #389e0d);
+}
+.res-tab-text {
+  font-size: 13px;
+  color: #4b5563;
+}
+.res-tab-text.active-text {
+  color: #ffffff;
+}
+.res-body {
+  padding-top: 4px;
+}
+.sp-title {
+  margin-bottom: 6px;
+}
+.sp-title-text {
+  font-size: 14px;
+  font-weight: bold;
+  color: #2e7d32;
+}
+.sp-text {
+  font-family: KaiTi, STKaiti, serif;
+  font-size: 17px;
+  line-height: 34px;
+  color: #1f1a14;
+  background-color: #fffdf6;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e8e0c8;
+  border-radius: 8px;
+  padding: 12px;
+}
+.sp-line {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+.sp-char {
+  font-family: KaiTi, STKaiti, serif;
+  font-size: 17px;
+  line-height: 34px;
+  color: #1f1a14;
+  border-radius: 2px;
+}
+.sp-char.active {
+  color: #1d5e20;
+  background-color: #d9f7be;
+  box-shadow: 0 0 0 2px #b7eb8f;
+}
+.sp-actions {
+  flex-direction: row;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.btn-tts {
+  background-color: #ffffff;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  border-radius: 6px;
+  height: 34px;
+  padding-left: 14px;
+  padding-right: 14px;
+  align-items: center;
+  justify-content: center;
+  margin-right: 10px;
+  margin-bottom: 6px;
+}
+.btn-tts.listening {
+  background-image: linear-gradient(135deg, #ff7875, #ff4d4f);
+  border-color: #ff4d4f;
+}
+.btn-tts-text {
+  color: #389e0d;
+  font-size: 13px;
+}
+.btn-tts.listening .btn-tts-text {
+  color: #ffffff;
+}
+.sp-transcript {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #4b5563;
+  background-color: #f6ffed;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.sp-transcript-text {
+  font-size: 12px;
+  color: #4b5563;
+}
+.ex-empty {
+  padding-top: 70px;
+  padding-bottom: 70px;
+  align-items: center;
+}
+.ex-empty-text {
+  font-size: 14px;
+  color: #9ca3af;
+  text-align: center;
+}
+.ex-empty-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #c1c7c1;
+  text-align: center;
+}
+</style>

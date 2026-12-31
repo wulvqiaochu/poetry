@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools" package="io.dcloud.youkun">
+
+  <!-- 离线语音搜索所需的麦克风权限：仅用户点击麦克风时动态申请，音频只在本机做设备端识别，不上传 -->
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+  <!-- Android 11+ 包可见性：允许发现系统 TTS 语音引擎与设备端语音识别服务（这不是权限，不会弹出授权，也不读取其他应用数据） -->
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.TTS_SERVICE" />
+    </intent>
+    <intent>
+      <action android:name="android.speech.RecognitionService" />
+    </intent>
+  </queries>
+
+</manifest>

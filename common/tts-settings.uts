@@ -1,0 +1,57 @@
+/**
+ * TTS 用户偏好（全局语速控制）—— 移植自旧版 stores/ttsSettings.js
+ * 默认 0.85（比 1.0 稍慢，适合跟读）；范围 0.5 ~ 1.5，精确到 0.01
+ * 持久化：uni.setStorageSync('pe-tts-settings', { rate })
+ */
+const STORAGE_KEY = 'pe-tts-settings'
+const DEFAULT_RATE = 0.85
+const MIN_RATE = 0.5
+const MAX_RATE = 1.5
+
+type TtsSettings = {
+  rate : number
+}
+
+/** 读取全局朗读语速（未设置或异常时返回默认 0.85） */
+export function getTtsRate() : number {
+  try {
+    const raw = uni.getStorageSync(STORAGE_KEY)
+    if (typeof raw == 'string' && (raw as string).length > 0) {
+      const parsed = JSON.parse<TtsSettings>(raw as string)
+      if (parsed != null) {
+        const v = parsed.rate
+        if (typeof v == 'number' && v > 0) {
+          return Math.round(Math.min(MAX_RATE, Math.max(MIN_RATE, v)) * 100) / 100
+        }
+      }
+    }
+  } catch (e) {
+    console.log('[tts-settings] read failed', e)
+  }
+  return DEFAULT_RATE
+}
+
+/** 写入全局朗读语速并持久化，返回实际生效的语速 */
+export function setTtsRate(rate : number) : number {
+  let v = DEFAULT_RATE
+  if (!isNaN(rate) && rate > 0) {
+    v = Math.min(MAX_RATE, Math.max(MIN_RATE, rate))
+  }
+  const rounded = Math.round(v * 100) / 100
+  try {
+    uni.setStorageSync(STORAGE_KEY, JSON.stringify({ rate: rounded } as TtsSettings))
+  } catch (e) {
+    console.log('[tts-settings] write failed', e)
+  }
+  return rounded
+}
+
+/** 重置为默认语速 0.85 并持久化 */
+export function resetTtsRate() : number {
+  try {
+    uni.setStorageSync(STORAGE_KEY, JSON.stringify({ rate: DEFAULT_RATE } as TtsSettings))
+  } catch (e) {
+    console.log('[tts-settings] reset failed', e)
+  }
+  return DEFAULT_RATE
+}

@@ -1,0 +1,168 @@
+/**
+ * 本地数据库表结构定义（uni-app x / UTS）
+ *
+ * 离线版：所有业务数据都随 App 打包内置，不再请求任何后端接口。
+ * - 表 courses / lessons / poems / daily_poems / characters 的种子数据来自安装包内 static/data/
+ * - 运行时数据持久化在 App 本地存储（Android 端底层为应用内 SQLite 数据库 DCStorage）
+ */
+
+/** 词汇表 */
+export type Vocabulary = {
+  id : number
+  word : string
+  pinyin : string
+  translation : string
+  example : string
+  difficulty : string
+}
+
+/** 多音字语境校正项 */
+export type PolyFix = {
+  index : number
+  char : string
+  pinyin : string
+  say : string
+}
+
+/** 诗词表 */
+export type Poem = {
+  id : number
+  lessonId : number
+  title : string
+  author : string
+  dynasty : string
+  language : string
+  /** 原文（无标点或带标点均可） */
+  text : string
+  /** 展示用原文（恢复断句标点） */
+  displayText : string
+  /** 译文 */
+  translation : string
+  /** 注释 */
+  annotation : string
+  /** 朗读用文本（带标点） */
+  ttsText : string
+  coverImage : string
+  dailyRecommended : boolean
+  vocabularies : Vocabulary[]
+  /** 与 displayText 逐字符对齐的拼音数组（构建期预生成，离线可用） */
+  pinyin : string[]
+  /** 多音字校正点（构建期预生成） */
+  fixes : PolyFix[]
+}
+
+/** 语法练习 */
+export type GrammarExercise = {
+  id : number
+  type : string
+  question : string
+  options : string[]
+  answer : string
+  explanation : string
+  orderIndex : number
+}
+
+/** 听力题 */
+export type ListeningQuestion = {
+  id : number
+  audioText : string
+  question : string
+  options : string[]
+  answer : string
+  explanation : string
+  orderIndex : number
+}
+
+/** 课时表（一个课时对应一首 / 一篇内容，如《三字经》《论语》） */
+export type Lesson = {
+  id : number
+  courseId : number
+  title : string
+  orderIndex : number
+  contentMd : string
+  /** 资源方形缩略图（本地） */
+  image : string
+  /** 资源横版概述图（本地） */
+  overviewImage : string
+  /** 本地图片无法显示时回退的旧版在线同款缩略图 URL */
+  remoteImage : string
+  /** 本地图片无法显示时回退的旧版在线同款概述图 URL */
+  remoteOverview : string
+  poems : Poem[]
+  grammarExercises : GrammarExercise[]
+  listeningQuestions : ListeningQuestion[]
+}
+
+/** 课程表 */
+export type Course = {
+  id : number
+  title : string
+  language : string
+  level : string
+  orderIndex : number
+  description : string
+  cover : string
+  coverImage : string
+  /** 本地封面无法显示时回退的旧版在线封面 URL */
+  remoteCover : string
+  lessonCount : number
+  poemCount : number
+  lessons : Lesson[]
+}
+
+/** 每日推荐表 */
+export type DailyPoem = {
+  poemId : number
+  lessonId : number
+  courseId : number
+  title : string
+  author : string
+  dynasty : string
+  text : string
+  ttsText : string
+  cover : string
+  /** 离线朗读音频（随安装包内置，供首页「朗读」播放） */
+  audio : string
+}
+
+/** 整库数据结构（落盘到本地存储的格式） */
+export type SeedData = {
+  version : number
+  courses : Course[]
+  dailyPoems : DailyPoem[]
+}
+
+/** 本地搜索结果中的资源项 */
+export type LessonSearchItem = {
+  lessonId : number
+  lessonTitle : string
+  courseId : number
+  courseTitle : string
+  courseLevel : string
+  courseLanguage : string
+}
+
+/** 本地搜索结果 */
+export type SearchResult = {
+  courses : Course[]
+  lessons : LessonSearchItem[]
+}
+
+/** 点击单字后弹窗所需信息 */
+export type CharClickPayload = {
+  char : string
+  vocabularies : Vocabulary[]
+  contextPinyin : string
+  contextSay : string
+}
+
+/** 单字字典条目 */
+export type CharacterEntry = {
+  character : string
+  pinyin : string[]
+  radical : string
+  strokes : number
+  structure : string
+  meaningZh : string[]
+  meaningEn : string[]
+}

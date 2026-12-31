@@ -1,0 +1,766 @@
+<template>
+  <scroll-view class="page-scroll" scroll-y="true">
+    <view v-if="notFound" class="empty-page">
+      <view class="empty">
+        <text class="empty-text">内容不存在或已下架</text>
+      </view>
+      <view class="back-btn" @click="goBack">
+        <text class="back-btn-text">返回知识列表</text>
+      </view>
+    </view>
+
+    <view v-else class="page">
+      <!-- 封面 + 标题 -->
+      <view class="hero">
+        <image class="cover" :src="courseCover" mode="aspectFill" @error="onCoverError"></image>
+        <view class="hero-mask"></view>
+        <view class="hero-text">
+          <view class="title">
+            <text class="title-text">{{ courseTitle }}</text>
+          </view>
+          <view class="desc">
+            <text class="desc-text">{{ courseDesc }}</text>
+          </view>
+          <view class="hero-meta">
+            <text class="hero-tag" :class="courseLanguage == 'en' ? 'tag-lang-en' : 'tag-lang-zh'">{{ langText }}</text>
+            <text class="lessons-count">{{ totalPoems }} 首</text>
+          </view>
+        </view>
+      </view>
+
+      <!-- 资源列表 -->
+      <view class="list">
+        <view class="list-head">
+          <text class="list-title"></text>
+          <view class="import-btn" @click="handleImportClick">
+            <text class="import-plus">＋</text>
+            <text class="import-btn-text">寻找知识</text>
+          </view>
+        </view>
+
+        <view v-if="lessonRows.length == 0" class="empty">
+          <text class="empty-text">暂无资源，点击「寻找知识」添加</text>
+        </view>
+
+        <view
+          v-for="l in lessonRows"
+          :key="l.id"
+          class="lesson-item"
+          @click="goLesson(l.id)"
+        >
+          <view class="lesson-index">
+            <text class="lesson-index-text">{{ l.indexText }}</text>
+          </view>
+          <image class="lesson-thumb" :src="l.image" mode="aspectFill" @error="onThumbError(l.id)"></image>
+          <view class="lesson-info">
+            <view class="lesson-title">
+              <text class="lesson-title-text">{{ l.title }}</text>
+            </view>
+            <view class="lesson-poem-count">
+              <text class="lesson-poem-count-text">{{ l.countText }}</text>
+            </view>
+          </view>
+          <text class="chevron">›</text>
+        </view>
+      </view>
+
+      <!-- 导入资源弹窗 -->
+      <view v-if="importOpen" class="modal-mask" @click="closeImport">
+        <view class="modal" @click.stop>
+          <view class="modal-title">
+            <text class="modal-title-text">向《{{ courseTitle }}》加入知识</text>
+          </view>
+          <view class="modal-sub">
+            <text class="modal-sub-text">输入一首中国诗词 / 赋的标题，离线版会在已内置的本地库中检索并定位到对应资源。</text>
+          </view>
+          <view class="modal-input-row">
+            <input
+              class="modal-input"
+              :value="importTitle"
+              placeholder="例如：静夜思"
+              confirm-type="search"
+              @input="onImportInput"
+              @confirm="doImport"
+            />
+            <view class="mic" @click="toggleImportVoice">
+              <image class="voice-icon" :class="importVoiceListening ? 'listening' : ''" :src="importVoiceIcon" mode="aspectFit"></image>
+            </view>
+          </view>
+          <view v-if="importVoiceTip.length > 0" class="listening-tip">
+            <text class="listening-tip-text" :class="importVoiceTipOk ? '' : 'warn-text'">{{ importVoiceTip }}</text>
+          </view>
+          <view class="examples">
+            <text class="ex-label">试试：</text>
+            <view
+              v-for="ex in examples"
+              :key="ex"
+              class="ex-tag"
+              :class="importTitle == ex ? 'on' : ''"
+              @click="setImportTitle(ex)"
+            >
+              <text class="ex-tag-text" :class="importTitle == ex ? 'on-text' : ''">{{ ex }}</text>
+            </view>
+          </view>
+          <view v-if="importLoading" class="listening-tip">
+            <text class="listening-tip-text">正在本地库中检索…</text>
+          </view>
+          <view v-if="importResult != null" class="import-result">
+            <view class="res-title">
+              <text class="res-title-text">《{{ importResultTitle }}》 </text>
+              <text class="res-author">{{ importResultAuthor }}</text>
+            </view>
+            <view class="res-text">
+              <text class="res-text-text">{{ importResultText }}</text>
+            </view>
+            <view class="btn-primary result-btn" @click="openImported">
+              <text class="btn-primary-text">{{ importResultExisted ? '已存在，查看资源' : '查看新资源' }}</text>
+            </view>
+          </view>
+          <view class="modal-actions">
+            <view class="btn-ghost" @click="closeImport">
+              <text class="btn-ghost-text">取消</text>
+            </view>
+            <view class="btn-primary" :class="importBtnDisabled ? 'disabled' : ''" @click="doImport">
+              <text class="btn-primary-text">{{ importBtnText }}</text>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+  </scroll-view>
+</template>
+
+<script setup lang="uts">
+import { Course, Lesson, Poem } from '@/common/types.uts'
+import { initLocalDb, getCourseById, findLessonByTitle } from '@/common/local-db.uts'
+import { langLabel, authorLine, numStr } from '@/common/poem.uts'
+import { isVoiceSearchAvailable, startVoiceSearch, cancelVoiceSearch, cleanVoiceText } from '@/common/speech.uts'
+
+type LessonRow = {
+  id : number
+  indexText : string
+  title : string
+  image : string
+  remoteImage : string
+  countText : string
+}
+
+type ImportResult = {
+  title : string
+  author : string
+  dynasty : string
+  text : string
+  existed : boolean
+  lessonId : number
+}
+
+initLocalDb()
+
+const notFound = ref(false)
+const courseTitle = ref('')
+const courseDesc = ref('')
+const courseCover = ref('')
+const courseLanguage = ref('zh')
+const langText = ref('')
+const totalPoems = ref(0)
+const lessonRows = ref<LessonRow[]>([] as LessonRow[])
+const courseId = ref(0)
+
+// 导入资源
+const importOpen = ref(false)
+const importTitle = ref('')
+const importLoading = ref(false)
+const importResult = ref<ImportResult | null>(null)
+const importVoiceListening = ref(false)
+const importVoiceTip = ref('')
+const importVoiceTipOk = ref(false)
+const examples : string[] = ['静夜思', '春晓', '登鹳雀楼', '赤壁赋']
+
+const importResultTitle = computed<string>(() : string => {
+  const r = importResult.value
+  return r == null ? '' : r.title
+})
+const importResultAuthor = computed<string>(() : string => {
+  const r = importResult.value
+  return r == null ? '' : authorLine(r.author, r.dynasty)
+})
+const importResultText = computed<string>(() : string => {
+  const r = importResult.value
+  return r == null ? '' : r.text
+})
+const importResultExisted = computed<boolean>(() : boolean => {
+  const r = importResult.value
+  return r != null && r.existed
+})
+const importBtnDisabled = computed<boolean>(() : boolean => importTitle.value.trim().length == 0)
+const importBtnText = computed<string>(() : string => {
+  if (importLoading.value) return '检索中…'
+  if (importTitle.value.trim().length == 0) return '请先输入标题'
+  return '寻找知识'
+})
+
+function buildRows(course : Course) : void {
+  const list : LessonRow[] = [] as LessonRow[]
+  const src : Lesson[] = course.lessons == null ? ([] as Lesson[]) : course.lessons
+  const sorted : Lesson[] = [] as Lesson[]
+  for (let i = 0; i < src.length; i++) sorted.push(src[i])
+  // 按 orderIndex 升序（简单冒泡）
+  for (let i = 0; i < sorted.length; i++) {
+    for (let j = i + 1; j < sorted.length; j++) {
+      if (sorted[j].orderIndex < sorted[i].orderIndex) {
+        const tmp = sorted[i]
+        sorted[i] = sorted[j]
+        sorted[j] = tmp
+      }
+    }
+  }
+  let poemTotal = 0
+  for (let i = 0; i < sorted.length; i++) {
+    const l = sorted[i]
+    const poems : Poem[] = l.poems == null ? ([] as Poem[]) : l.poems
+    let vocabCount = 0
+    for (let k = 0; k < poems.length; k++) {
+      const vs = poems[k].vocabularies
+      if (vs != null) vocabCount += vs.length
+    }
+    const gCount = l.grammarExercises == null ? 0 : l.grammarExercises.length
+    const liCount = l.listeningQuestions == null ? 0 : l.listeningQuestions.length
+    poemTotal += poems.length
+    list.push({
+      id: l.id,
+      indexText: (i + 1).toString(),
+      title: l.title,
+      image: l.image,
+      remoteImage: l.remoteImage == null ? '' : l.remoteImage,
+      countText: poems.length.toString() + ' 首 · ' + vocabCount.toString() + ' 词 · '
+        + gCount.toString() + ' 语法 · ' + liCount.toString() + ' 听力',
+    } as LessonRow)
+  }
+  lessonRows.value = list
+  totalPoems.value = poemTotal
+}
+
+onLoad((options : OnLoadOptions) : void => {
+  const raw = options['id']
+  if (raw == null) {
+    notFound.value = true
+    return
+  }
+  const id = Number.parseInt(raw as string)
+  const course = getCourseById(id)
+  if (course == null) {
+    notFound.value = true
+    return
+  }
+  courseId.value = course.id
+  courseTitle.value = course.title
+  courseDesc.value = course.description
+  courseCover.value = course.cover
+  courseLanguage.value = course.language
+  langText.value = langLabel(course.language)
+  buildRows(course)
+})
+
+// 封面和图只使用随包本地图片，不联网回退
+function onCoverError() : void {
+}
+
+function onThumbError(id : number) : void {
+}
+
+function goLesson(id : number) : void {
+  uni.navigateTo({ url: '/pages/lesson-detail/index?id=' + numStr(id) })
+}
+
+function goBack() : void {
+  uni.switchTab({ url: '/pages/courses/index' })
+}
+
+const importVoiceIcon = computed<string>(() : string => {
+  return importVoiceListening.value ? '/static/icons/ic-mic-active.png' : '/static/icons/ic-mic.png'
+})
+
+function stopImportVoice() : void {
+  cancelVoiceSearch()
+  importVoiceListening.value = false
+}
+
+function handleImportClick() : void {
+  // 离线版无需登录，直接打开检索弹窗
+  importTitle.value = ''
+  importResult.value = null
+  importLoading.value = false
+  importVoiceTip.value = ''
+  importVoiceListening.value = false
+  importOpen.value = true
+}
+
+function closeImport() : void {
+  stopImportVoice()
+  importVoiceTip.value = ''
+  importOpen.value = false
+}
+
+function onImportInput(e : UniInputEvent) : void {
+  importTitle.value = e.detail.value
+  importResult.value = null
+  importVoiceTip.value = ''
+}
+
+function setImportTitle(ex : string) : void {
+  importTitle.value = ex
+  importResult.value = null
+}
+
+function doImport() : void {
+  const title = importTitle.value.trim()
+  if (title.length == 0 || importLoading.value) return
+  importLoading.value = true
+  importResult.value = null
+  const lesson = findLessonByTitle(title)
+  if (lesson == null) {
+    importLoading.value = false
+    uni.showToast({ title: '离线版暂未收录该内容', icon: 'none' })
+    return
+  }
+  const poems = lesson.poems == null ? ([] as Poem[]) : lesson.poems
+  const first : Poem | null = poems.length > 0 ? poems[0] : null
+  let existed = false
+  const course = getCourseById(courseId.value)
+  if (course != null && course.lessons != null) {
+    for (let i = 0; i < course.lessons.length; i++) {
+      if (course.lessons[i].id == lesson.id) {
+        existed = true
+        break
+      }
+    }
+  }
+  const res : ImportResult = {
+    title: first != null ? first.title : lesson.title,
+    author: first != null ? first.author : '',
+    dynasty: first != null ? first.dynasty : '',
+    text: first != null ? first.displayText : lesson.contentMd,
+    existed: existed,
+    lessonId: lesson.id,
+  } as ImportResult
+  importResult.value = res
+  importLoading.value = false
+  uni.showToast({
+    title: existed ? '《' + res.title + '》已存在，可直接查看' : '《' + res.title + '》已在本地库中找到',
+    icon: existed ? 'none' : 'success',
+  })
+}
+
+function openImported() : void {
+  const r = importResult.value
+  if (r == null) return
+  const id = r.lessonId
+  closeImport()
+  uni.navigateTo({ url: '/pages/lesson-detail/index?id=' + numStr(id) })
+}
+
+function toggleImportVoice() : void {
+  if (importVoiceListening.value) {
+    stopImportVoice()
+    importVoiceTip.value = ''
+    return
+  }
+  if (!isVoiceSearchAvailable()) {
+    importVoiceTipOk.value = false
+    importVoiceTip.value = '当前设备未安装离线语音识别服务，请使用键盘输入'
+    return
+  }
+  importVoiceTipOk.value = true
+  importVoiceTip.value = '正在聆听，请说出诗词名称…'
+  importVoiceListening.value = true
+  startVoiceSearch((partial : string) : void => {
+    if (!importVoiceListening.value) return
+    importVoiceTip.value = '正在聆听：' + partial
+  }, (text : string) : void => {
+    importVoiceListening.value = false
+    const title = cleanVoiceText(text)
+    if (title.length == 0) {
+      importVoiceTipOk.value = false
+      importVoiceTip.value = '没有听清，请点击麦克风再说一次'
+      return
+    }
+    importTitle.value = title
+    importResult.value = null
+    importVoiceTipOk.value = true
+    importVoiceTip.value = '已识别：“' + title + '”'
+    doImport()
+  }, (msg : string) : void => {
+    importVoiceListening.value = false
+    importVoiceTipOk.value = false
+    importVoiceTip.value = msg
+  })
+}
+
+onUnload(() : void => {
+  cancelVoiceSearch()
+})
+</script>
+
+<style>
+.page-scroll {
+  flex: 1;
+  background-color: #f8faf6;
+}
+.page {
+  padding-bottom: 20px;
+}
+
+.hero {
+  position: relative;
+  height: 180px;
+  overflow: hidden;
+  background-color: #dfe9df;
+}
+.cover {
+  width: 100%;
+  height: 100%;
+}
+.hero-mask {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  background-image: linear-gradient(180deg, rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.6));
+}
+.hero-text {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 16px;
+}
+.title-text {
+  font-size: 20px;
+  font-weight: bold;
+  color: #ffffff;
+}
+.desc {
+  margin-top: 4px;
+}
+.desc-text {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.9);
+}
+.hero-meta {
+  margin-top: 8px;
+  flex-direction: row;
+  align-items: center;
+}
+.hero-tag {
+  font-size: 11px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  padding-left: 8px;
+  padding-right: 8px;
+  border-radius: 3px;
+  margin-right: 8px;
+}
+.tag-lang-zh {
+  background-color: #f6ffed;
+  color: #389e0d;
+}
+.tag-lang-en {
+  background-color: #e6f7ff;
+  color: #1890ff;
+}
+.lessons-count {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.list {
+  margin-top: 12px;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+.list-head {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.list-title {
+  font-size: 17px;
+  font-weight: bold;
+  color: #1f2937;
+}
+.import-btn {
+  flex-direction: row;
+  align-items: center;
+  background-image: linear-gradient(135deg, #2e7d32, #66bb6a);
+  padding-top: 6px;
+  padding-bottom: 6px;
+  padding-left: 11px;
+  padding-right: 11px;
+  border-radius: 6px;
+}
+.import-plus {
+  font-size: 14px;
+  color: #ffffff;
+  margin-right: 3px;
+}
+.import-btn-text {
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: bold;
+}
+.empty {
+  padding-top: 60px;
+  padding-bottom: 60px;
+  align-items: center;
+}
+.empty-text {
+  font-size: 13px;
+  color: #bbbbbb;
+  text-align: center;
+}
+.empty-page {
+  padding-top: 30px;
+}
+.back-btn {
+  align-self: center;
+  width: 160px;
+  height: 40px;
+  border-radius: 6px;
+  align-items: center;
+  justify-content: center;
+  background-image: linear-gradient(135deg, #52c41a, #389e0d);
+}
+.back-btn-text {
+  color: #ffffff;
+  font-size: 14px;
+}
+.lesson-item {
+  flex-direction: row;
+  align-items: center;
+  background-color: #ffffff;
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 8px;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.05);
+}
+.lesson-index {
+  min-width: 22px;
+  align-items: center;
+  flex-shrink: 0;
+}
+.lesson-index-text {
+  color: #2e7d32;
+  text-align: center;
+  font-size: 17px;
+  font-weight: bold;
+}
+.lesson-thumb {
+  width: 52px;
+  height: 52px;
+  border-radius: 10px;
+  background-color: #e8f5e9;
+  flex-shrink: 0;
+  margin-left: 8px;
+}
+.lesson-info {
+  flex: 1;
+  margin-left: 10px;
+  min-width: 0;
+}
+.lesson-title-text {
+  font-size: 15px;
+  font-weight: 500;
+  color: #1f2937;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.lesson-poem-count {
+  margin-top: 3px;
+}
+.lesson-poem-count-text {
+  font-size: 11px;
+  color: #9ca3af;
+}
+.chevron {
+  font-size: 18px;
+  color: #d1d5db;
+  margin-left: 4px;
+}
+
+/* 导入资源弹窗 */
+.modal-mask {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  background-color: rgba(0, 0, 0, 0.45);
+  z-index: 999;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.modal {
+  background-color: #ffffff;
+  border-radius: 12px;
+  padding: 16px;
+  width: 100%;
+}
+.modal-title-text {
+  font-size: 17px;
+  font-weight: bold;
+  color: #1f2937;
+}
+.modal-sub {
+  margin-top: 5px;
+}
+.modal-sub-text {
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 19px;
+}
+.modal-input-row {
+  flex-direction: row;
+  align-items: center;
+  background-color: #f5f5f5;
+  border-radius: 6px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  padding-left: 10px;
+  padding-right: 10px;
+  margin-top: 12px;
+}
+.modal-input {
+  flex: 1;
+  font-size: 14px;
+  height: 28px;
+}
+.mic {
+  padding: 2px;
+}
+.voice-icon {
+  width: 22px;
+  height: 22px;
+}
+.voice-icon.listening {
+  opacity: 0.5;
+}
+.examples {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.ex-label {
+  font-size: 12px;
+  color: #6b7280;
+  margin-right: 5px;
+}
+.ex-tag {
+  background-color: #f6ffed;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  padding-left: 8px;
+  padding-right: 8px;
+  border-radius: 4px;
+  margin-right: 5px;
+  margin-bottom: 4px;
+}
+.ex-tag.on {
+  background-color: #52c41a;
+  border-color: #52c41a;
+}
+.ex-tag-text {
+  font-size: 11px;
+  color: #389e0d;
+}
+.ex-tag-text.on-text {
+  color: #ffffff;
+}
+.listening-tip {
+  margin-top: 10px;
+}
+.listening-tip-text {
+  font-size: 12px;
+  color: #389e0d;
+}
+.listening-tip-text.warn-text {
+  color: #fa8c16;
+}
+.import-result {
+  margin-top: 10px;
+  background-color: #f6ffed;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  border-radius: 6px;
+  padding: 10px;
+}
+.res-title {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.res-title-text {
+  font-size: 14px;
+  font-weight: bold;
+  color: #1f2937;
+}
+.res-author {
+  font-size: 11px;
+  color: #9ca3af;
+}
+.res-text {
+  margin-top: 5px;
+}
+.res-text-text {
+  font-size: 12px;
+  color: #374151;
+  line-height: 20px;
+  lines: 6;
+  text-overflow: ellipsis;
+}
+.result-btn {
+  margin-top: 10px;
+}
+.modal-actions {
+  flex-direction: row;
+  margin-top: 14px;
+}
+.btn-ghost {
+  flex: 1;
+  align-items: center;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #d9d9d9;
+  border-radius: 6px;
+  margin-right: 10px;
+}
+.btn-ghost-text {
+  color: #6b7280;
+  font-size: 14px;
+}
+.btn-primary {
+  flex: 1;
+  align-items: center;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  background-color: #2e7d32;
+  border-radius: 6px;
+}
+.btn-primary.disabled {
+  opacity: 0.5;
+}
+.btn-primary-text {
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: bold;
+}
+</style>

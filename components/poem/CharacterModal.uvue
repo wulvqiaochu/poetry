@@ -1,0 +1,1100 @@
+<template>
+  <view v-if="visible" class="cm-mask" @click="onMask">
+    <view class="cm-card" @click.stop>
+      <view class="cm-head">
+        <text class="cm-title">字 · {{ char }}</text>
+        <text class="cm-close" @click="doClose">✕</text>
+      </view>
+
+      <scroll-view class="cm-body" scroll-y="true" :style="{ height: bodyHeight + 'px' }">
+        <view v-if="status == 'loading'" class="cm-loading">
+          <text class="cm-loading-text">加载字典中…</text>
+        </view>
+
+        <view v-else-if="status == 'error'" class="cm-loading">
+          <text class="cm-loading-text">加载失败，请稍后再试。</text>
+        </view>
+
+        <view v-else>
+          <!-- 幼儿识字卡：米字格 + 拼音 + 大字 -->
+          <view class="cm-kid-card">
+            <view class="cm-mi-grid">
+              <text class="cm-mi-pinyin">{{ pinyinText }}</text>
+              <view class="cm-mi-box">
+                <view class="cm-mi-line cm-h"></view>
+                <view class="cm-mi-line cm-v"></view>
+                <view class="cm-mi-line cm-d1"></view>
+                <view class="cm-mi-line cm-d2"></view>
+                <text class="cm-mi-hanzi">{{ char }}</text>
+              </view>
+            </view>
+
+            <view v-if="illustrationUrl.length > 0" class="cm-figure">
+              <image
+                v-if="imgStatus != 'error'"
+                class="cm-illustration"
+                :src="illustrationUrl"
+                mode="aspectFit"
+                @load="onIllustrationLoad"
+                @error="onIllustrationError"
+              />
+              <view v-if="imgStatus == 'loading'" class="cm-img-hint">
+                <text class="cm-img-hint-text">插图加载中…</text>
+              </view>
+              <text v-if="meaningEnFirst.length > 0" class="cm-en">{{ meaningEnFirst }}</text>
+            </view>
+          </view>
+
+          <!-- 多音字识别：展示本诗语境读音与常见读音 -->
+          <view v-if="isPolyphonic" class="cm-poly-tip">
+            <text class="cm-poly-tag">多音字</text>
+            <text class="cm-poly-text">{{ polyTip }}</text>
+          </view>
+
+          <!-- 朗读字音 -->
+          <view class="cm-speak-bar">
+            <view class="cm-btn-primary" :class="speaking ? 'ghost' : ''" @click="toggleSpeak">
+              <text class="cm-btn-primary-text" :class="speaking ? 'ghost-text' : ''">{{ speaking ? '停止' : '朗读字音' }}</text>
+            </view>
+            <text v-if="!ttsAvailable" class="cm-tip">当前环境不支持语音朗读</text>
+          </view>
+
+          <!-- 笔顺演示：使用随包内置笔顺数据（汉字笔画路径与中线），离线 canvas 动画演示 -->
+          <view class="cm-stroke-section">
+            <view class="cm-stroke-stage">
+              <view class="cm-stroke-box">
+                <view v-if="strokeStatus != 'ready'" class="cm-mi-line cm-h"></view>
+                <view v-if="strokeStatus != 'ready'" class="cm-mi-line cm-v"></view>
+                <view v-if="strokeStatus != 'ready'" class="cm-mi-line cm-d1"></view>
+                <view v-if="strokeStatus != 'ready'" class="cm-mi-line cm-d2"></view>
+                <text v-if="strokeStatus == 'error'" class="cm-stroke-hanzi">{{ char }}</text>
+                <canvas v-else id="cm-stroke-canvas" class="cm-stroke-canvas"></canvas>
+                <view v-if="strokeStatus == 'loading'" class="cm-stroke-overlay">
+                  <text class="cm-stroke-hint">笔顺加载中…</text>
+                </view>
+              </view>
+            </view>
+            <view class="cm-stroke-meta">
+              <view class="cm-stroke-meta-left">
+                <text class="cm-stroke-title">笔顺演示</text>
+                <text class="cm-stroke-desc">{{ strokeTip }}</text>
+              </view>
+              <view class="cm-btn-sm" :class="strokeStatus == 'ready' ? '' : 'disabled'" @click="replayStroke">
+                <text class="cm-btn-sm-text" :class="strokeStatus == 'ready' ? '' : 'disabled-text'">再写一遍</text>
+              </view>
+            </view>
+          </view>
+
+          <!-- 字属性 -->
+          <view v-if="isNotFound" class="cm-tags">
+            <text class="cm-tag">字典暂未收录该字</text>
+          </view>
+          <view v-else class="cm-tags">
+            <text v-if="radical.length > 0" class="cm-tag">部首 {{ radical }}</text>
+            <text v-if="strokes > 0" class="cm-tag">笔画 {{ strokeStr }}</text>
+            <text v-if="structure.length > 0" class="cm-tag">结构 {{ structure }}</text>
+          </view>
+
+          <!-- 本诗词汇中的相关词语 -->
+          <view v-if="relatedWords.length > 0" class="cm-words">
+            <view v-for="(v, i) in relatedWords" :key="i" class="cm-word">
+              <text class="cm-word-pinyin">{{ v.pinyin }}</text>
+              <text class="cm-word-text">{{ v.word }}</text>
+            </view>
+          </view>
+
+          <!-- 释义 -->
+          <view v-if="meaningZh.length > 0" class="cm-mean">
+            <text class="cm-mean-title">小朋友，这样记</text>
+            <view v-for="(m, i) in meaningZh" :key="i" class="cm-mean-item">
+              <text class="cm-mean-item-text">· {{ m }}</text>
+            </view>
+          </view>
+          <view v-if="meaningEn.length > 0" class="cm-mean">
+            <view class="cm-mean-head">
+              <text class="cm-mean-title">Meaning (En)</text>
+              <view class="cm-btn-sm" :class="!ttsAvailable ? 'disabled' : ''" @click="toggleEnSpeak">
+                <text class="cm-btn-sm-text">{{ enSpeaking ? '停止' : '朗读英文' }}</text>
+              </view>
+            </view>
+            <view v-for="(m, i) in meaningEn" :key="i" class="cm-mean-item">
+              <text class="cm-mean-item-text">· {{ m }}</text>
+            </view>
+          </view>
+        </view>
+      </scroll-view>
+    </view>
+  </view>
+</template>
+
+<script setup lang="uts">
+import { Vocabulary, CharacterEntry } from '@/common/types.uts'
+import { getCharacterEntry } from '@/common/local-db.uts'
+import { isTTSAvailable, speakText, stopTTS } from '@/common/tts.uts'
+import { getTtsRate } from '@/common/tts-settings.uts'
+import { resolveCharImage } from '@/common/char-image.uts'
+
+const emit = defineEmits(['close'])
+const props = defineProps({
+  char: {
+    type: String,
+    default: ''
+  },
+  visible: {
+    type: Boolean,
+    default: false
+  },
+  vocabularies: {
+    type: Array as PropType<Vocabulary[]>,
+    default: () : Vocabulary[] => [] as Vocabulary[]
+  },
+  contextPinyin: {
+    type: String,
+    default: ''
+  },
+  contextSay: {
+    type: String,
+    default: ''
+  }
+})
+
+const ttsAvailable = isTTSAvailable()
+const bodyHeight = Math.floor(uni.getWindowInfo().windowHeight * 0.62)
+const status = ref('idle')
+const entry = ref<CharacterEntry | null>(null)
+const speaking = ref(false)
+const enSpeaking = ref(false)
+const illustrationUrl = ref('')
+const imgStatus = ref('idle')
+const strokeStatus = ref('loading')
+
+type StrokeJson = {
+  strokes : string[]
+  medians : number[][][]
+}
+
+const STROKE_BOX_SIZE = 160.0
+let strokeCtx : CanvasRenderingContext2D | null = null
+let strokeData : StrokeJson | null = null
+let strokeTimer = -1
+let strokeRun = 0
+let strokeCompleted = 0
+let strokeProgress = 0.0
+let strokeTotal = 0
+
+const pinyinText = computed<string>(() : string => {
+  if (props.contextPinyin.length > 0) return props.contextPinyin
+  const e = entry.value
+  if (e == null) return '—'
+  if (e.pinyin == null || e.pinyin.length == 0) return '—'
+  let s = ''
+  for (let i = 0; i < e.pinyin.length; i++) {
+    if (i > 0) s += ' / '
+    s += e.pinyin[i]
+  }
+  return s.length > 0 ? s : '—'
+})
+
+const isPolyphonic = computed<boolean>(() : boolean => {
+  const e = entry.value
+  return e != null && e.pinyin != null && e.pinyin.length > 1
+})
+
+const polyTip = computed<string>(() : string => {
+  const e = entry.value
+  if (e == null || e.pinyin == null || e.pinyin.length <= 1) return ''
+  let all = ''
+  for (let i = 0; i < e.pinyin.length; i++) {
+    if (i > 0) all += ' / '
+    all += e.pinyin[i]
+  }
+  if (props.contextPinyin.length > 0) return '本诗读作 ' + props.contextPinyin + '，常见读音 ' + all
+  return '常见读音 ' + all
+})
+
+const meaningEn = computed<string[]>(() : string[] => {
+  const e = entry.value
+  if (e == null || e.meaningEn == null) return [] as string[]
+  return e.meaningEn
+})
+
+const meaningZh = computed<string[]>(() : string[] => {
+  const e = entry.value
+  if (e == null || e.meaningZh == null) return [] as string[]
+  return e.meaningZh
+})
+
+const meaningEnFirst = computed<string>(() : string => {
+  const arr = meaningEn.value
+  return arr.length > 0 ? arr[0] : ''
+})
+
+const isNotFound = computed<boolean>(() : boolean => {
+  return status.value == 'notfound' || entry.value == null
+})
+
+const radical = computed<string>(() : string => {
+  const e = entry.value
+  return e == null ? '' : e.radical
+})
+
+const strokes = computed<number>(() : number => {
+  const e = entry.value
+  return e == null ? -1 : e.strokes
+})
+
+const strokeStr = computed<string>(() : string => {
+  return strokes.value.toString()
+})
+
+const structure = computed<string>(() : string => {
+  const e = entry.value
+  return e == null ? '' : e.structure
+})
+
+const strokeTip = computed<string>(() : string => {
+  if (strokeStatus.value == 'loading') return '笔顺加载中…'
+  if (strokeStatus.value == 'error') return '该字为生僻字，暂无离线笔顺'
+  if (strokes.value > 0) return '共 ' + strokeStr.value + ' 笔，跟着动画写一写'
+  return '跟着动画写一写'
+})
+
+// ---------- 离线笔顺演示（canvas 绘制内置笔顺数据） ----------
+function clearStrokeTimer() : void {
+  if (strokeTimer >= 0) {
+    clearInterval(strokeTimer)
+    strokeTimer = -1
+  }
+}
+
+function readStrokeData(character : string) : StrokeJson | null {
+  if (character.length == 0) return null
+  const codeVal = character.charCodeAt(0)
+  const code = codeVal == null ? 0 : codeVal
+  const path = '/static/strokes/' + code.toString() + '.json'
+  let text = ''
+  // #ifdef WEB
+  try {
+    const xhr = new XMLHttpRequest()
+    xhr.open('GET', path, false)
+    xhr.send()
+    if (xhr.status == 200) text = xhr.responseText
+  } catch (e) {
+    console.log('[stroke] web read failed', e)
+  }
+  // #endif
+  // #ifndef WEB
+  try {
+    const content = uni.getFileSystemManager().readFileSync(path, 'utf-8')
+    if (typeof content == 'string') text = content as string
+  } catch (e) {
+    console.log('[stroke] read failed', e)
+  }
+  // #endif
+  if (text.length == 0 || text == '{}') return null
+  try {
+    const parsed = JSON.parse<StrokeJson>(text)
+    if (parsed == null) return null
+    if (parsed.strokes == null || parsed.strokes.length == 0) return null
+    if (parsed.medians == null || parsed.medians.length == 0) return null
+    return parsed
+  } catch (e) {
+    console.log('[stroke] parse failed', e)
+    return null
+  }
+}
+
+function traceStrokePath(ctx : CanvasRenderingContext2D, d : string, scale : number) : void {
+  // 笔顺路径仅包含 M / L / Q / C / Z 指令（绝对坐标，1024 坐标系，y 轴向上）
+  // 画布坐标：x' = x * scale，y' = (900 - y) * scale
+  const tokens : string[] = [] as string[]
+  let i = 0
+  while (i < d.length) {
+    const c = d.charAt(i)
+    if (c == ' ' || c == ',' || c == '\n' || c == '\t' || c == '\r') {
+      i++
+      continue
+    }
+    if (c == 'M' || c == 'L' || c == 'Q' || c == 'C' || c == 'Z') {
+      tokens.push(c)
+      i++
+      continue
+    }
+    let j = i
+    while (j < d.length) {
+      const ch = d.charAt(j)
+      const isDigit = ch >= '0' && ch <= '9'
+      if (isDigit || ch == '.' || ch == '-') {
+        j++
+      } else {
+        break
+      }
+    }
+    if (j > i) {
+      tokens.push(d.substring(i, j))
+      i = j
+    } else {
+      i++
+    }
+  }
+  ctx.beginPath()
+  let cmd = ''
+  let idx = 0
+  let curX = 0.0
+  let curY = 0.0
+  let startX = 0.0
+  let startY = 0.0
+  let nums : number[] = [] as number[]
+  while (idx < tokens.length) {
+    const tk = tokens[idx]
+    const isCmd = tk == 'M' || tk == 'L' || tk == 'Q' || tk == 'C' || tk == 'Z'
+    if (isCmd) {
+      cmd = tk
+      idx++
+      if (cmd == 'Z') {
+        ctx.closePath()
+        curX = startX
+        curY = startY
+        continue
+      }
+    }
+    if (cmd == 'Z') {
+      idx++
+      continue
+    }
+    nums = [] as number[]
+    const need = cmd == 'M' || cmd == 'L' ? 2 : (cmd == 'Q' ? 4 : 6)
+    let k = 0
+    while (k < need && idx < tokens.length) {
+      const t = tokens[idx]
+      if (t == 'M' || t == 'L' || t == 'Q' || t == 'C' || t == 'Z') break
+      nums.push(parseFloat(t))
+      idx++
+      k++
+    }
+    if (nums.length < need) break
+    if (cmd == 'M') {
+      const x = nums[0] * scale
+      const y = (900 - nums[1]) * scale
+      ctx.moveTo(x, y)
+      curX = x
+      curY = y
+      startX = x
+      startY = y
+      cmd = 'L'
+    } else if (cmd == 'L') {
+      const x = nums[0] * scale
+      const y = (900 - nums[1]) * scale
+      ctx.lineTo(x, y)
+      curX = x
+      curY = y
+    } else if (cmd == 'Q') {
+      const cpx = nums[0] * scale
+      const cpy = (900 - nums[1]) * scale
+      const x = nums[2] * scale
+      const y = (900 - nums[3]) * scale
+      ctx.quadraticCurveTo(cpx, cpy, x, y)
+      curX = x
+      curY = y
+    } else if (cmd == 'C') {
+      const cp1x = nums[0] * scale
+      const cp1y = (900 - nums[1]) * scale
+      const cp2x = nums[2] * scale
+      const cp2y = (900 - nums[3]) * scale
+      const x = nums[4] * scale
+      const y = (900 - nums[5]) * scale
+      ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y)
+      curX = x
+      curY = y
+    }
+  }
+}
+
+function fillStroke(ctx : CanvasRenderingContext2D, d : string, scale : number, color : string) : void {
+  ctx.fillStyle = color
+  traceStrokePath(ctx, d, scale)
+  ctx.fill()
+}
+
+function drawMedianProgress(ctx : CanvasRenderingContext2D, med : number[][], progress : number, scale : number) : void {
+  if (med == null || med.length < 2) return
+  // 计算中线总长度
+  let total = 0.0
+  for (let i = 1; i < med.length; i++) {
+    const dx = (med[i][0] - med[i - 1][0]) * scale
+    const dy = (med[i][1] - med[i - 1][1]) * scale
+    total += Math.sqrt(dx * dx + dy * dy)
+  }
+  if (total <= 0) return
+  let target = total * Math.max(0.0, Math.min(1.0, progress))
+  ctx.beginPath()
+  ctx.moveTo(med[0][0] * scale, (900 - med[0][1]) * scale)
+  for (let i = 1; i < med.length; i++) {
+    const x0 = med[i - 1][0] * scale
+    const y0 = (900 - med[i - 1][1]) * scale
+    const x1 = med[i][0] * scale
+    const y1 = (900 - med[i][1]) * scale
+    const seg = Math.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0))
+    if (target >= seg) {
+      ctx.lineTo(x1, y1)
+      target -= seg
+    } else {
+      const t = seg > 0 ? target / seg : 0.0
+      ctx.lineTo(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+      break
+    }
+  }
+  ctx.strokeStyle = '#1f1a14'
+  ctx.lineWidth = 74.0 * scale
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.stroke()
+}
+
+function drawStrokeFrame() : void {
+  const ctx = strokeCtx
+  const data = strokeData
+  if (ctx == null || data == null) return
+  const scale = STROKE_BOX_SIZE / 1024.0
+  ctx.clearRect(0, 0, STROKE_BOX_SIZE, STROKE_BOX_SIZE)
+  // 0. 米字格辅助线直接绘制在画布内，确保与笔顺始终处于同一坐标系
+  const mid = STROKE_BOX_SIZE / 2.0
+  ctx.beginPath()
+  ctx.moveTo(0, mid)
+  ctx.lineTo(STROKE_BOX_SIZE, mid)
+  ctx.moveTo(mid, 0)
+  ctx.lineTo(mid, STROKE_BOX_SIZE)
+  ctx.moveTo(0, 0)
+  ctx.lineTo(STROKE_BOX_SIZE, STROKE_BOX_SIZE)
+  ctx.moveTo(STROKE_BOX_SIZE, 0)
+  ctx.lineTo(0, STROKE_BOX_SIZE)
+  ctx.strokeStyle = 'rgba(46, 125, 50, 0.16)'
+  ctx.lineWidth = 1.0
+  ctx.stroke()
+  // 1. 整字浅色轮廓
+  for (let i = 0; i < data.strokes.length; i++) {
+    fillStroke(ctx, data.strokes[i], scale, '#dff2df')
+  }
+  // 2. 已完成笔画
+  for (let i = 0; i < strokeCompleted && i < data.strokes.length; i++) {
+    fillStroke(ctx, data.strokes[i], scale, '#1f1a14')
+  }
+  // 3. 当前正在书写的笔画：浅色轮廓 + 沿线逐渐延伸的笔迹
+  if (strokeCompleted < data.strokes.length) {
+    fillStroke(ctx, data.strokes[strokeCompleted], scale, '#b9dfba')
+    if (strokeCompleted < data.medians.length) {
+      drawMedianProgress(ctx, data.medians[strokeCompleted], strokeProgress, scale)
+    }
+  }
+}
+
+function startStrokeAnimation() : void {
+  clearStrokeTimer()
+  const data = strokeData
+  if (data == null || strokeCtx == null) return
+  strokeTotal = data.strokes.length
+  strokeCompleted = 0
+  strokeProgress = 0.0
+  drawStrokeFrame()
+  strokeRun += 1
+  const token = strokeRun
+  strokeTimer = setInterval(() => {
+    if (token != strokeRun) return
+    if (strokeCompleted >= strokeTotal) {
+      clearStrokeTimer()
+      return
+    }
+    strokeProgress += 0.055
+    if (strokeProgress >= 1.0) {
+      strokeCompleted += 1
+      strokeProgress = 0.0
+      drawStrokeFrame()
+      if (strokeCompleted >= strokeTotal) {
+        clearStrokeTimer()
+      }
+    } else {
+      drawStrokeFrame()
+    }
+  }, 30)
+}
+
+function resetStroke() : void {
+  strokeRun += 1
+  clearStrokeTimer()
+  strokeCtx = null
+  strokeData = null
+  strokeCompleted = 0
+  strokeProgress = 0.0
+  strokeTotal = 0
+}
+
+function initStrokeCanvas(character : string) : void {
+  resetStroke()
+  strokeStatus.value = 'loading'
+  const data = readStrokeData(character)
+  if (data == null) {
+    strokeStatus.value = 'error'
+    return
+  }
+  strokeData = data
+  const run = strokeRun
+  uni.createCanvasContextAsync({
+    id: 'cm-stroke-canvas',
+    success: (context : CanvasContext) => {
+      if (run != strokeRun) return
+      const ctx = context.getContext('2d')
+      if (ctx == null) {
+        strokeStatus.value = 'error'
+        return
+      }
+      const canvas = ctx.canvas
+      const dprRaw = uni.getDeviceInfo().devicePixelRatio
+      const dpr = dprRaw == null ? 1 : dprRaw
+      if (canvas != null) {
+        canvas.width = Math.round(STROKE_BOX_SIZE * dpr)
+        canvas.height = Math.round(STROKE_BOX_SIZE * dpr)
+      }
+      // 原生 Canvas 可能复用同一个上下文，先重置变换矩阵，避免重复缩放导致字符错位/放大
+      ctx.resetTransform()
+      ctx.scale(dpr, dpr)
+      strokeCtx = ctx
+      strokeStatus.value = 'ready'
+      startStrokeAnimation()
+    },
+    fail: (err : UniError) => {
+      console.log('[stroke] canvas init failed', err)
+      if (run == strokeRun) strokeStatus.value = 'error'
+    },
+  } as CreateCanvasContextAsyncOptions)
+}
+
+function replayStroke() : void {
+  if (strokeStatus.value != 'ready') return
+  if (strokeCtx == null) {
+    initStrokeCanvas(props.char)
+    return
+  }
+  startStrokeAnimation()
+}
+
+const relatedWords = computed<Vocabulary[]>(() : Vocabulary[] => {
+  const res : Vocabulary[] = [] as Vocabulary[]
+  const list = props.vocabularies
+  if (list == null) return res
+  for (let i = 0; i < list.length; i++) {
+    const v = list[i]
+    if (v.word.length > 1 && v.word.includes(props.char)) res.push(v)
+  }
+  return res
+})
+
+function resetIllustration() : void {
+  illustrationUrl.value = ''
+  imgStatus.value = 'idle'
+}
+
+function onIllustrationLoad() : void {
+  imgStatus.value = 'loaded'
+}
+
+function onIllustrationError() : void {
+  imgStatus.value = 'error'
+}
+
+/** 单字插图加载：只读取随包内置本地图片，完全离线 */
+function setupIllustration(e : CharacterEntry) : void {
+  resetIllustration()
+  const resolved = resolveCharImage(e)
+  if (resolved.local.length > 0) {
+    illustrationUrl.value = resolved.local
+    imgStatus.value = 'loading'
+  }
+}
+
+function loadCharacter() : void {
+  if (props.char.length == 0) return
+  status.value = 'loading'
+  entry.value = null
+  resetIllustration()
+  resetStroke()
+  strokeStatus.value = 'loading'
+  const ch = props.char
+  const e = getCharacterEntry(ch)
+  if (e != null) {
+    entry.value = e
+    status.value = 'ready'
+    setupIllustration(e)
+  } else {
+    status.value = 'notfound'
+  }
+  // 等画布渲染完成后加载离线笔顺数据并开始演示
+  nextTick(() : void => {
+    if (props.visible && props.char == ch) {
+      initStrokeCanvas(ch)
+    }
+  })
+}
+
+watch((): boolean => props.visible, (vis : boolean) => {
+  if (!vis) {
+    stopTTS()
+    speaking.value = false
+    enSpeaking.value = false
+    resetStroke()
+    return
+  }
+  loadCharacter()
+})
+
+watch((): string => props.char, () => {
+  if (props.visible) loadCharacter()
+})
+
+function toggleSpeak() : void {
+  if (props.char.length == 0) return
+  if (speaking.value) {
+    stopTTS()
+    speaking.value = false
+    return
+  }
+  enSpeaking.value = false
+  speaking.value = true
+  const toRead = props.contextSay.length > 0 ? props.contextSay : props.char
+  speakText(toRead, 'zh-CN', getTtsRate(), () => {
+    speaking.value = false
+  }, (msg : string) => {
+    speaking.value = false
+    uni.showToast({ title: msg, icon: 'none' })
+  })
+}
+
+function toggleEnSpeak() : void {
+  if (enSpeaking.value) {
+    stopTTS()
+    enSpeaking.value = false
+    return
+  }
+  const arr = meaningEn.value
+  if (arr.length == 0) return
+  speaking.value = false
+  enSpeaking.value = true
+  let text = ''
+  for (let i = 0; i < arr.length; i++) {
+    if (i > 0) text += '. '
+    text += arr[i]
+  }
+  speakText(text, 'en-US', getTtsRate(), () => {
+    enSpeaking.value = false
+  }, (msg : string) => {
+    enSpeaking.value = false
+    uni.showToast({ title: msg, icon: 'none' })
+  })
+}
+
+function onMask() : void {
+  emit('close')
+}
+
+function doClose() : void {
+  emit('close')
+}
+
+onUnmounted(() : void => {
+  stopTTS()
+  resetStroke()
+})
+</script>
+
+<style>
+.cm-mask {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  background-color: rgba(0, 0, 0, 0.45);
+  z-index: 999;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.cm-card {
+  width: 100%;
+  background-color: #ffffff;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.cm-head {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 14px;
+  padding-bottom: 14px;
+  padding-left: 16px;
+  padding-right: 16px;
+  border-bottom-width: 1px;
+  border-bottom-style: solid;
+  border-bottom-color: #f3f4f6;
+}
+.cm-title {
+  font-size: 16px;
+  font-weight: bold;
+  color: #1f2937;
+}
+.cm-close {
+  font-size: 16px;
+  color: #9ca3af;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+.cm-body {
+  padding-top: 12px;
+  padding-bottom: 20px;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+.cm-loading {
+  padding-top: 40px;
+  padding-bottom: 40px;
+  align-items: center;
+}
+.cm-loading-text {
+  color: #9ca3af;
+  font-size: 13px;
+}
+
+.cm-kid-card {
+  flex-direction: row;
+  align-items: flex-start;
+}
+.cm-mi-grid {
+  flex-shrink: 0;
+  align-items: center;
+}
+.cm-mi-pinyin {
+  text-align: center;
+  font-size: 12px;
+  color: #2e7d32;
+  margin-bottom: 4px;
+}
+.cm-mi-box {
+  position: relative;
+  width: 90px;
+  height: 90px;
+  border-width: 1px;
+  border-style: dashed;
+  border-color: #a5c9a8;
+  border-radius: 6px;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.cm-mi-line {
+  position: absolute;
+  background-color: rgba(46, 125, 50, 0.16);
+}
+.cm-h {
+  left: 0;
+  right: 0;
+  top: 44px;
+  height: 1px;
+}
+.cm-v {
+  top: 0;
+  bottom: 0;
+  left: 44px;
+  width: 1px;
+}
+.cm-d1 {
+  width: 1px;
+  height: 126px;
+  left: 44px;
+  top: -18px;
+  transform: rotate(45deg);
+}
+.cm-d2 {
+  width: 1px;
+  height: 126px;
+  left: 44px;
+  top: -18px;
+  transform: rotate(-45deg);
+}
+.cm-mi-hanzi {
+  position: relative;
+  z-index: 1;
+  font-family: KaiTi, STKaiti, serif;
+  font-size: 60px;
+  line-height: 62px;
+  color: #1f1a14;
+}
+
+.cm-figure {
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-left: 12px;
+}
+.cm-illustration {
+  width: 100%;
+  height: 110px;
+  border-radius: 6px;
+}
+.cm-img-hint {
+  padding-top: 30px;
+  padding-bottom: 30px;
+}
+.cm-img-hint-text {
+  font-size: 11px;
+  color: #9ca3af;
+}
+.cm-en {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #2e7d32;
+  text-align: center;
+}
+
+.cm-speak-bar {
+  flex-direction: row;
+  align-items: center;
+  margin-top: 12px;
+}
+.cm-btn-primary {
+  background-image: linear-gradient(135deg, #52c41a, #389e0d);
+  border-radius: 20px;
+  padding-top: 7px;
+  padding-bottom: 7px;
+  padding-left: 22px;
+  padding-right: 22px;
+}
+.cm-btn-primary.ghost {
+  background-image: none;
+  background-color: #f6ffed;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+}
+.cm-btn-primary-text {
+  color: #ffffff;
+  font-size: 13px;
+}
+.cm-btn-primary-text.ghost-text {
+  color: #389e0d;
+}
+.cm-tip {
+  font-size: 11px;
+  color: #9ca3af;
+  margin-left: 8px;
+}
+
+.cm-stroke-section {
+  margin-top: 14px;
+  align-items: stretch;
+}
+.cm-stroke-stage {
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+.cm-stroke-box {
+  position: relative;
+  box-sizing: border-box;
+  width: 162px;
+  height: 162px;
+  border-width: 1px;
+  border-style: dashed;
+  border-color: #a5c9a8;
+  border-radius: 6px;
+  align-items: center;
+  justify-content: center;
+  background-color: #fffdf6;
+  overflow: hidden;
+}
+.cm-stroke-box .cm-h {
+  top: 79.5px;
+}
+.cm-stroke-box .cm-v {
+  left: 79.5px;
+}
+.cm-stroke-box .cm-d1,
+.cm-stroke-box .cm-d2 {
+  left: 79.5px;
+  height: 226px;
+  top: -33px;
+}
+.cm-stroke-hanzi {
+  position: relative;
+  z-index: 1;
+  font-family: KaiTi, STKaiti, serif;
+  font-size: 96px;
+  line-height: 100px;
+  color: #1f1a14;
+}
+.cm-stroke-canvas {
+  position: relative;
+  z-index: 1;
+  width: 160px;
+  height: 160px;
+}
+.cm-stroke-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+}
+.cm-stroke-hint {
+  font-size: 11px;
+  color: #9ca3af;
+}
+.cm-stroke-meta {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: 8px;
+}
+.cm-stroke-meta-left {
+  flex: 1;
+  min-width: 0;
+  margin-right: 10px;
+  align-items: flex-start;
+}
+.cm-stroke-title {
+  font-size: 13px;
+  font-weight: bold;
+  color: #1f2937;
+}
+.cm-stroke-desc {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #9ca3af;
+}
+.cm-btn-sm {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  padding-left: 12px;
+  padding-right: 12px;
+  border-radius: 4px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  background-color: #ffffff;
+}
+.cm-btn-sm.disabled {
+  border-color: #ebebeb;
+}
+.cm-btn-sm-text {
+  font-size: 12px;
+  color: #389e0d;
+}
+.cm-btn-sm-text.disabled-text {
+  color: #c9c9c9;
+}
+
+.cm-poly-tip {
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  margin-left: 12px;
+  margin-right: 12px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  padding-left: 8px;
+  padding-right: 8px;
+  background-color: #fffbe6;
+  border-radius: 6px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #ffe58f;
+}
+.cm-poly-tag {
+  font-size: 11px;
+  color: #ad6800;
+  font-weight: bold;
+  margin-right: 6px;
+}
+.cm-poly-text {
+  font-size: 11px;
+  color: #874d00;
+}
+
+.cm-tags {
+  flex-direction: row;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  justify-content: center;
+}
+.cm-tag {
+  font-size: 11px;
+  color: #389e0d;
+  background-color: #f6ffed;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  border-radius: 4px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  padding-left: 8px;
+  padding-right: 8px;
+  margin-left: 3px;
+  margin-right: 3px;
+  margin-top: 3px;
+  margin-bottom: 3px;
+}
+
+.cm-words {
+  flex-direction: row;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.cm-word {
+  align-items: center;
+  background-color: #f6ffed;
+  border-radius: 6px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  padding-left: 10px;
+  padding-right: 10px;
+  margin-right: 8px;
+  margin-bottom: 8px;
+}
+.cm-word-pinyin {
+  font-size: 9px;
+  color: #389e0d;
+}
+.cm-word-text {
+  font-size: 14px;
+  color: #1f2937;
+}
+
+.cm-mean {
+  margin-top: 12px;
+}
+.cm-mean-head {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+.cm-mean-title {
+  font-size: 13px;
+  font-weight: bold;
+  color: #1f2937;
+}
+.cm-mean-item {
+  margin-top: 4px;
+}
+.cm-mean-item-text {
+  font-size: 12px;
+  color: #4b5563;
+  line-height: 20px;
+}
+</style>

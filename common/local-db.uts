@@ -1,0 +1,500 @@
+/**
+ * 离线本地数据库（uni-app x）
+ *
+ * 存储方案（数据全部存在打包后的 App 内部，不请求后端）：
+ *  1. 种子库：static/data/seed.json 随安装包一起打包，包含 courses / lessons / poems / daily_poems 数据；
+ *  2. 运行时库：首次启动时读取种子库并写入本地持久化存储（uni.setStorageSync），
+ *     存储 key 为 pe_local_db_v6；Android 端底层是应用内 SQLite（databases/DCStorage），卸载前一直保留；
+ *  3. 后续启动直接读取本地持久化库，读取失败时自动从种子库重新导入（自愈）；
+ *  4. 单字字典 static/data/chars.json 首次点击单字时按需加载；
+ *  5. 搜索历史等 kv 数据同样保存在本地存储中。
+ *
+ * 所有页面只通过本模块访问数据，不发起任何网络请求。
+ */
+import { Course, Lesson, Poem, DailyPoem, SeedData, LessonSearchItem, SearchResult, CharacterEntry } from './types.uts'
+
+const DB_VERSION = 6
+const DB_STORAGE_KEY = 'pe_local_db_v6'
+const SEED_FILE = '/static/data/seed.json'
+const CHARS_FILE = '/static/data/chars.json'
+const SEARCH_HISTORY_KEY = 'pe.search.history'
+const SEARCH_HISTORY_MAX = 6
+
+// 内存缓存（一次加载，全局复用）
+let dbReady = false
+let dbLoading = false
+let dbCourses : Course[] = []
+let dbDailyPoems : DailyPoem[] = []
+let dbChars : CharacterEntry[] = []
+let charsLoaded = false
+
+function setDbData(version : number, courses : Course[], dailyPoems : DailyPoem[]) {
+  dbCourses = courses
+  dbDailyPoems = dailyPoems
+}
+
+function persistDb() : void {
+  try {
+    const data : SeedData = {
+      version: DB_VERSION,
+      courses: dbCourses,
+      dailyPoems: dbDailyPoems,
+    } as SeedData
+    uni.setStorageSync(DB_STORAGE_KEY, JSON.stringify(data))
+  } catch (e) {
+    console.log('[local-db] persist failed', e)
+  }
+}
+
+/** 从本地持久化存储加载（返回是否成功） */
+function loadFromStorage() : boolean {
+  try {
+    const stored = uni.getStorageSync(DB_STORAGE_KEY)
+    if (typeof stored != 'string' || (stored as string).length == 0) return false
+    const data = JSON.parse<SeedData>(stored as string)
+    if (data == null) return false
+    if (data.version != DB_VERSION) return false
+    if (data.courses == null || data.courses.length == 0) return false
+    setDbData(data.version, data.courses, data.dailyPoems == null ? ([] as DailyPoem[]) : data.dailyPoems)
+    return dbCourses.length > 0
+  } catch (e) {
+    console.log('[local-db] loadFromStorage failed', e)
+    return false
+  }
+}
+
+/** 从安装包内置种子文件导入（仅 App / 小程序等支持文件系统的平台） */
+function loadFromSeedFile() : boolean {
+  // #ifndef WEB
+  try {
+    const fs = uni.getFileSystemManager()
+    const content = fs.readFileSync(SEED_FILE, 'utf-8')
+    if (typeof content != 'string') return false
+    const seed = JSON.parse<SeedData>(content as string)
+    if (seed == null || seed.courses == null) return false
+    setDbData(seed.version, seed.courses, seed.dailyPoems == null ? ([] as DailyPoem[]) : seed.dailyPoems)
+    return dbCourses.length > 0
+  } catch (e) {
+    console.log('[local-db] loadFromSeedFile failed', e)
+    return false
+  }
+  // #endif
+  // #ifdef WEB
+  try {
+    const xhr = new XMLHttpRequest()
+    xhr.open('GET', SEED_FILE, false)
+    xhr.send()
+    if (xhr.status == 200) {
+      const seed = JSON.parse<SeedData>(xhr.responseText)
+      if (seed == null || seed.courses == null) return false
+      setDbData(seed.version, seed.courses, seed.dailyPoems == null ? ([] as DailyPoem[]) : seed.dailyPoems)
+      return dbCourses.length > 0
+    }
+  } catch (e) {
+    console.log('[local-db] web loadFromSeedFile failed', e)
+  }
+  return false
+  // #endif
+}
+
+/**
+ * 初始化本地数据库：
+ * 优先读本地持久化存储 → 失败则从打包内置种子文件导入并落盘
+ */
+export function initLocalDb() : void {
+  if (dbReady || dbLoading) return
+  dbLoading = true
+
+  let ok = loadFromStorage()
+  if (!ok) {
+    ok = loadFromSeedFile()
+    if (ok) persistDb()
+  }
+  dbLoading = false
+  dbReady = true
+  console.log('[local-db] ready=' + ok + ' courses=' + dbCourses.length)
+}
+
+/** 本地库是否已有数据 */
+export function isLocalDbReady() : boolean {
+  if (!dbReady) initLocalDb()
+  return dbCourses.length > 0
+}
+
+/** 查询全部课程（按 orderIndex 升序） */
+export function getCourses() : Course[] {
+  if (!dbReady) initLocalDb()
+  return dbCourses
+}
+
+/** 按 id 查询课程 */
+export function getCourseById(id : number) : Course | null {
+  if (!dbReady) initLocalDb()
+  for (let i = 0; i < dbCourses.length; i++) {
+    if (dbCourses[i].id == id) return dbCourses[i]
+  }
+  return null
+}
+
+/** 按 id 查询课时 */
+export function getLessonById(id : number) : Lesson | null {
+  if (!dbReady) initLocalDb()
+  for (let i = 0; i < dbCourses.length; i++) {
+    const lessons = dbCourses[i].lessons
+    if (lessons == null) continue
+    for (let j = 0; j < lessons.length; j++) {
+      if (lessons[j].id == id) return lessons[j]
+    }
+  }
+  return null
+}
+
+/** 查询课时所属课程 */
+export function getCourseByLessonId(lessonId : number) : Course | null {
+  if (!dbReady) initLocalDb()
+  for (let i = 0; i < dbCourses.length; i++) {
+    const lessons = dbCourses[i].lessons
+    if (lessons == null) continue
+    for (let j = 0; j < lessons.length; j++) {
+      if (lessons[j].id == lessonId) return dbCourses[i]
+    }
+  }
+  return null
+}
+
+/** 每日推荐列表 */
+export function getDailyPoems() : DailyPoem[] {
+  if (!dbReady) initLocalDb()
+  return dbDailyPoems
+}
+
+type DailyBagState = {
+  day : number
+  currentId : number
+  used : number[]
+}
+
+const DAILY_BAG_KEY = 'pe.daily.tang.bag.v1'
+
+function dailyDayKey() : number {
+  const d = new Date()
+  return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate()
+}
+
+/** 汇集本地诗库中全部唐诗，构建每日推荐候选池 */
+function getTangDailyPool() : DailyPoem[] {
+  const pool : DailyPoem[] = [] as DailyPoem[]
+  for (let i = 0; i < dbCourses.length; i++) {
+    const c = dbCourses[i]
+    const lessons = c.lessons
+    if (lessons == null) continue
+    for (let j = 0; j < lessons.length; j++) {
+      const poems = lessons[j].poems
+      if (poems == null) continue
+      for (let k = 0; k < poems.length; k++) {
+        const p = poems[k]
+        if (p.language != 'zh') continue
+        if (!p.dynasty.includes('唐')) continue
+        let audio = ''
+        for (let m = 0; m < dbDailyPoems.length; m++) {
+          if (dbDailyPoems[m].poemId == p.id) {
+            audio = dbDailyPoems[m].audio
+            break
+          }
+        }
+        // 每日推荐插图：优先使用诗词自带封面，否则使用所属课时概述插画
+        let cover = p.coverImage == null ? '' : p.coverImage
+        if (cover.length == 0) {
+          cover = lessons[j].overviewImage == null ? '' : lessons[j].overviewImage
+        }
+        const item : DailyPoem = {
+          poemId: p.id,
+          lessonId: p.lessonId,
+          courseId: c.id,
+          title: p.title,
+          author: p.author,
+          dynasty: p.dynasty,
+          text: p.text,
+          ttsText: p.ttsText,
+          cover: cover,
+          audio: audio,
+        } as DailyPoem
+        pool.push(item)
+      }
+    }
+  }
+  return pool
+}
+
+function findDailyInPool(pool : DailyPoem[], poemId : number) : DailyPoem | null {
+  for (let i = 0; i < pool.length; i++) {
+    if (pool[i].poemId == poemId) return pool[i]
+  }
+  return null
+}
+
+function isIdInList(list : number[], id : number) : boolean {
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] == id) return true
+  }
+  return false
+}
+
+/**
+ * 今日唐诗推荐（随机且一轮内不重复）：
+ * 每天从本地全部唐诗中随机抽取一首；已推荐过的记录在本地，
+ * 全部唐诗都推荐过一轮后自动开启新一轮（新一轮首日不会与上一首重复）。
+ * 同一天内多次进入保持同一首。
+ */
+export function getTodayDailyPoem() : DailyPoem | null {
+  if (!dbReady) initLocalDb()
+  const pool = getTangDailyPool()
+  if (pool.length == 0) {
+    const list = getDailyPoems()
+    if (list.length == 0) return null
+    const day = Math.floor(Date.now() / 86400000)
+    return list[day % list.length]
+  }
+  const dayKey = dailyDayKey()
+  let state : DailyBagState | null = null
+  try {
+    const raw = uni.getStorageSync(DAILY_BAG_KEY)
+    if (typeof raw == 'string' && (raw as string).length > 0) {
+      const parsed = JSON.parse<DailyBagState>(raw as string)
+      if (parsed != null) state = parsed
+    }
+  } catch (e) {
+    console.log('[local-db] read daily bag failed', e)
+  }
+  if (state != null && state.day == dayKey) {
+    const cur = findDailyInPool(pool, state.currentId)
+    if (cur != null) return cur
+  }
+
+  // 上一首（用于新一轮首日避免紧接着重复）
+  let prevId = 0
+  if (state != null) prevId = state.currentId
+
+  // 收集已推荐过的有效 ID
+  const used : number[] = [] as number[]
+  if (state != null && state.used != null) {
+    for (let i = 0; i < state.used.length; i++) {
+      const id = state.used[i]
+      if (!isIdInList(used, id) && findDailyInPool(pool, id) != null) used.push(id)
+    }
+  }
+
+  // 候选池：本轮尚未推荐的唐诗
+  let candidates : DailyPoem[] = [] as DailyPoem[]
+  for (let i = 0; i < pool.length; i++) {
+    if (!isIdInList(used, pool[i].poemId)) candidates.push(pool[i])
+  }
+  if (candidates.length == 0) {
+    // 本轮所有唐诗均已推荐完毕：开启新一轮
+    used.length = 0
+    for (let i = 0; i < pool.length; i++) {
+      if (pool[i].poemId != prevId) candidates.push(pool[i])
+    }
+    if (candidates.length == 0) {
+      for (let i = 0; i < pool.length; i++) candidates.push(pool[i])
+    }
+  }
+  const idx = Math.floor(Math.random() * candidates.length)
+  const chosen = candidates[idx]
+  used.push(chosen.poemId)
+
+  const next : DailyBagState = {
+    day: dayKey,
+    currentId: chosen.poemId,
+    used: used,
+  } as DailyBagState
+  try {
+    uni.setStorageSync(DAILY_BAG_KEY, JSON.stringify(next))
+  } catch (e) {
+    console.log('[local-db] write daily bag failed', e)
+  }
+  return chosen
+}
+
+/** 课程下的课时列表（按 orderIndex 升序） */
+export function getLessonsByCourse(courseId : number) : Lesson[] {
+  const course = getCourseById(courseId)
+  if (course == null || course.lessons == null) return [] as Lesson[]
+  return course.lessons
+}
+
+/** 课时下的诗词列表 */
+export function getPoemsByLesson(lessonId : number) : Poem[] {
+  const lesson = getLessonById(lessonId)
+  if (lesson == null || lesson.poems == null) return [] as Poem[]
+  return lesson.poems
+}
+
+/** 本地全文检索：匹配课程（标题/简介）与课时（标题/正文/诗词标题/作者/原文） */
+export function searchLocalDb(keyword : string) : SearchResult {
+  if (!dbReady) initLocalDb()
+  const key = keyword.trim().toLowerCase()
+  const resultCourses : Course[] = []
+  const resultLessons : LessonSearchItem[] = []
+  if (key.length == 0) {
+    return { courses: resultCourses, lessons: resultLessons } as SearchResult
+  }
+
+  for (let i = 0; i < dbCourses.length; i++) {
+    const c = dbCourses[i]
+    if (c.title.toLowerCase().includes(key) || c.description.toLowerCase().includes(key)
+      || c.level.toLowerCase().includes(key) || c.language.toLowerCase().includes(key)) {
+      resultCourses.push(c)
+    }
+    const lessons = c.lessons == null ? ([] as Lesson[]) : c.lessons
+    for (let j = 0; j < lessons.length; j++) {
+      const l = lessons[j]
+      let hit = l.title.toLowerCase().includes(key) || l.contentMd.toLowerCase().includes(key)
+      if (!hit) {
+        const poems = l.poems == null ? ([] as Poem[]) : l.poems
+        for (let k = 0; k < poems.length; k++) {
+          const p = poems[k]
+          if (p.title.toLowerCase().includes(key)
+            || p.author.toLowerCase().includes(key)
+            || p.dynasty.toLowerCase().includes(key)
+            || p.text.toLowerCase().includes(key)
+            || p.displayText.toLowerCase().includes(key)) {
+            hit = true
+            break
+          }
+        }
+      }
+      if (hit) {
+        resultLessons.push({
+          lessonId: l.id,
+          lessonTitle: l.title,
+          courseId: c.id,
+          courseTitle: c.title,
+          courseLevel: c.level,
+          courseLanguage: c.language,
+        } as LessonSearchItem)
+      }
+    }
+  }
+  return { courses: resultCourses, lessons: resultLessons } as SearchResult
+}
+
+/** 按标题在本地库中查找课时（用于「寻找知识 / 导入学习」离线检索） */
+export function findLessonByTitle(title : string) : Lesson | null {
+  if (!dbReady) initLocalDb()
+  const norm = (s : string) : string => s.replace(/[《》\s·—\-]/g, '').toLowerCase()
+  const key = norm(title)
+  if (key.length == 0) return null
+  for (let i = 0; i < dbCourses.length; i++) {
+    const lessons = dbCourses[i].lessons
+    if (lessons == null) continue
+    for (let j = 0; j < lessons.length; j++) {
+      if (norm(lessons[j].title).includes(key)) return lessons[j]
+    }
+  }
+  return null
+}
+
+/** 按标题在本地库中查找一首诗词（用于「寻找知识」离线检索） */
+export function findPoemByKeyword(keyword : string) : Poem | null {
+  if (!dbReady) initLocalDb()
+  const norm = (s : string) : string => s.replace(/[《》\s·—\-，。！？、；：,.!?;:"'“”‘’（）()]/g, '').toLowerCase()
+  const key = norm(keyword)
+  if (key.length == 0) return null
+  for (let i = 0; i < dbCourses.length; i++) {
+    const lessons = dbCourses[i].lessons
+    if (lessons == null) continue
+    for (let j = 0; j < lessons.length; j++) {
+      const poems = lessons[j].poems
+      if (poems == null) continue
+      for (let k = 0; k < poems.length; k++) {
+        const p = poems[k]
+        const t = norm(p.title)
+        if (t.length > 0 && (t.includes(key) || key.includes(t))) return p
+      }
+    }
+  }
+  return null
+}
+
+// ==================== 单字字典（按需加载） ====================
+
+function loadChars() : void {
+  if (charsLoaded) return
+  charsLoaded = true
+  // #ifndef WEB
+  try {
+    const fs = uni.getFileSystemManager()
+    const content = fs.readFileSync(CHARS_FILE, 'utf-8')
+    if (typeof content == 'string') {
+      const arr = JSON.parse<CharacterEntry[]>(content as string)
+      if (arr != null) dbChars = arr
+    }
+  } catch (e) {
+    console.log('[local-db] loadChars failed', e)
+  }
+  // #endif
+  // #ifdef WEB
+  try {
+    const xhr = new XMLHttpRequest()
+    xhr.open('GET', CHARS_FILE, false)
+    xhr.send()
+    if (xhr.status == 200) {
+      const arr = JSON.parse<CharacterEntry[]>(xhr.responseText)
+      if (arr != null) dbChars = arr
+    }
+  } catch (e) {
+    console.log('[local-db] web loadChars failed', e)
+  }
+  // #endif
+}
+
+/** 查询单字字典条目（未收录返回 null） */
+export function getCharacterEntry(ch : string) : CharacterEntry | null {
+  loadChars()
+  for (let i = 0; i < dbChars.length; i++) {
+    if (dbChars[i].character == ch) return dbChars[i]
+  }
+  return null
+}
+
+// ==================== 本地 kv：搜索历史 ====================
+
+export function getSearchHistory() : string[] {
+  try {
+    const raw = uni.getStorageSync(SEARCH_HISTORY_KEY)
+    if (typeof raw == 'string' && (raw as string).length > 0) {
+      const arr = JSON.parse<string[]>(raw as string)
+      if (arr != null) return arr
+    }
+  } catch (e) {
+    console.log('[local-db] getSearchHistory failed', e)
+  }
+  return [] as string[]
+}
+
+export function saveSearchHistory(list : string[]) : void {
+  try {
+    uni.setStorageSync(SEARCH_HISTORY_KEY, JSON.stringify(list))
+  } catch (e) {
+    console.log('[local-db] saveSearchHistory failed', e)
+  }
+}
+
+/** 追加一条搜索历史（去重 + 最多保留 SEARCH_HISTORY_MAX 条） */
+export function pushSearchHistory(keyword : string, current : string[]) : string[] {
+  const q = keyword.trim()
+  if (q.length == 0) return current
+  const next : string[] = []
+  next.push(q)
+  for (let i = 0; i < current.length; i++) {
+    if (current[i] != q && next.length < SEARCH_HISTORY_MAX) next.push(current[i])
+  }
+  saveSearchHistory(next)
+  return next
+}
+
+/** 清空搜索历史 */
+export function clearSearchHistory() : void {
+  saveSearchHistory([] as string[])
+}

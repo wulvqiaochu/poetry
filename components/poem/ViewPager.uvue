@@ -1,0 +1,82 @@
+<template>
+  <view v-if="total > 1" class="poem-pager">
+    <view class="pager-btn" :class="current <= 0 ? 'disabled' : ''" @click="prev">
+      <text class="pager-btn-text" :class="current <= 0 ? 'disabled-text' : ''">上一页</text>
+    </view>
+    <view class="pager-indicator">
+      <text class="pager-cur">{{ current + 1 }}</text>
+      <text class="pager-total"> / {{ total }}</text>
+    </view>
+    <view class="pager-btn" :class="current >= total - 1 ? 'disabled' : ''" @click="next">
+      <text class="pager-btn-text" :class="current >= total - 1 ? 'disabled-text' : ''">下一页</text>
+    </view>
+  </view>
+</template>
+
+<script setup lang="uts">
+const emit = defineEmits(['change'])
+const props = defineProps({
+  current: {
+    type: Number,
+    default: 0
+  },
+  total: {
+    type: Number,
+    default: 1
+  }
+})
+
+function prev() : void {
+  if (props.current > 0) emit('change', props.current - 1)
+}
+function next() : void {
+  if (props.current < props.total - 1) emit('change', props.current + 1)
+}
+</script>
+
+<style>
+.poem-pager {
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  margin-top: 12px;
+}
+.pager-btn {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  padding-left: 16px;
+  padding-right: 16px;
+  border-radius: 20px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #c8e6c9;
+  background-color: #ffffff;
+  margin-left: 6px;
+  margin-right: 6px;
+}
+.pager-btn.disabled {
+  border-color: #ebebeb;
+}
+.pager-btn-text {
+  font-size: 13px;
+  color: #389e0d;
+}
+.pager-btn-text.disabled-text {
+  color: #c9c9c9;
+}
+.pager-indicator {
+  flex-direction: row;
+  align-items: center;
+  margin-left: 6px;
+  margin-right: 6px;
+}
+.pager-cur {
+  color: #389e0d;
+  font-weight: bold;
+  font-size: 15px;
+}
+.pager-total {
+  color: #9ca3af;
+  font-size: 13px;
+}
+</style>

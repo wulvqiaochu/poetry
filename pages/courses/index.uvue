@@ -1,0 +1,839 @@
+<template>
+  <scroll-view class="page-scroll" scroll-y="true">
+    <view class="page">
+      <!-- 搜索栏 + 语音 -->
+      <view class="search-bar">
+        <view class="search-box">
+          <image class="search-icon" src="/static/icons/ic-search.png" mode="aspectFit"></image>
+          <input
+            class="search-input"
+            :value="query"
+            placeholder="输入关键词，如《明月几时有》"
+            confirm-type="search"
+            @input="onInput"
+            @confirm="onConfirm"
+          />
+          <view class="voice-btn" @click="toggleVoiceSearch">
+            <image class="voice-icon" :class="voiceListening ? 'listening' : ''" :src="voiceIcon" mode="aspectFit"></image>
+          </view>
+        </view>
+        <view v-if="voiceTip.length > 0" class="asr-tip">
+          <text class="asr-tip-text" :class="voiceTipOk ? 'listening-text' : ''">{{ voiceTip }}</text>
+        </view>
+      </view>
+
+      <!-- 「寻找知识」入口（离线版内置全部内容） -->
+      <view class="explore-entry" @click="goExplore">
+        <text class="ex-plus">＋</text>
+        <text class="ex-text">寻找知识</text>
+        <text class="ex-tag">免登录</text>
+      </view>
+
+      <!-- 最近搜索 -->
+      <view v-if="history.length > 0 && query.length == 0 && !isSearching" class="search-history">
+        <text class="his-label">最近搜索：</text>
+        <view class="his-tags">
+          <view v-for="h in history" :key="h" class="his-tag" @click="applyHistory(h)">
+            <text class="his-tag-text">{{ h }}</text>
+          </view>
+          <text class="his-clear" @click="clearHistory">清空</text>
+        </view>
+      </view>
+
+      <!-- 搜索态 -->
+      <view v-if="isSearching" class="search-results">
+        <view class="seg-tabs">
+          <view
+            v-for="t in segTabs"
+            :key="t.value"
+            class="seg-item"
+            :class="tab == t.value ? 'active' : ''"
+            @click="setTab(t.value)"
+          >
+            <text class="seg-text" :class="tab == t.value ? 'active-text' : ''">{{ t.label }}</text>
+          </view>
+        </view>
+        <view v-if="searchLoading" class="loading-center">
+          <text class="loading-center-text">搜索中…</text>
+        </view>
+        <view v-else-if="searchTotal == 0" class="empty">
+          <text class="empty-text">没找到与「{{ effectiveQuery }}」相关的学习或资源。</text>
+          <text class="empty-text">试试换个关键词？</text>
+        </view>
+        <view v-else>
+          <view v-if="visibleCount == 0" class="empty">
+            <text class="empty-text">该分类下暂无匹配结果</text>
+          </view>
+          <view v-if="showCourses && searchCourseCards.length > 0" class="block">
+            <view class="block-title">
+              <text class="block-title-text">匹配学习</text>
+            </view>
+            <view
+              v-for="c in searchCourseCards"
+              :key="'sc-' + c.id"
+              class="course-card"
+              @click="goCourseDetail(c.id)"
+            >
+              <image v-if="c.cover.length > 0" class="cover" :src="c.cover" mode="aspectFill"></image>
+              <view class="card-body" :class="c.cover.length == 0 ? 'no-cover' : ''">
+                <view class="meta-row">
+                  <text v-if="c.rawLevel.length > 0" class="tag" :class="c.levelClass">{{ c.rawLevel }}</text>
+                  <text v-if="c.rawLanguage.length > 0" class="tag" :class="c.langClass">{{ c.langText }}</text>
+                </view>
+                <view class="course-title">
+                  <text v-for="(p, i) in c.titleParts" :key="i" class="course-title-text" :class="p.m ? 'hl-mark' : ''">{{ p.t }}</text>
+                </view>
+                <view v-if="c.description.length > 0" class="course-desc">
+                  <text v-for="(p, i) in c.descParts" :key="i" class="course-desc-text" :class="p.m ? 'hl-mark' : ''">{{ p.t }}</text>
+                </view>
+                <view class="card-actions">
+                  <text class="lessons-count">共收录 {{ c.poemCount }} 首</text>
+                  <view class="act-group">
+                    <view class="link" @click.stop="goCourseDetail(c.id)">
+                      <text class="link-text">阅读</text>
+                    </view>
+                  </view>
+                </view>
+              </view>
+            </view>
+          </view>
+
+          <view v-if="showLessons && searchLessonCards.length > 0" class="block">
+            <view class="block-title">
+              <text class="block-title-text">匹配资源</text>
+            </view>
+            <view
+              v-for="l in searchLessonCards"
+              :key="'sl-' + l.lessonId"
+              class="lesson-card"
+              @click="goLessonDetail(l.lessonId)"
+            >
+              <view class="meta-row">
+                <text v-if="l.rawLevel.length > 0" class="tag" :class="l.levelClass">{{ l.rawLevel }}</text>
+                <text v-if="l.rawLanguage.length > 0" class="tag" :class="l.langClass">{{ l.langText }}</text>
+              </view>
+              <view class="lesson-title">
+                <text v-for="(p, i) in l.titleParts" :key="i" class="lesson-title-text" :class="p.m ? 'hl-mark' : ''">{{ p.t }}</text>
+              </view>
+              <view v-if="l.courseTitle.length > 0" class="lesson-course">
+                <text class="lesson-course-text">来自：</text>
+                <text v-for="(p, i) in l.courseTitleParts" :key="i" class="lesson-course-text" :class="p.m ? 'hl-mark' : ''">{{ p.t }}</text>
+              </view>
+              <view class="lesson-enter" @click.stop="goLessonDetail(l.lessonId)">
+                <text class="lesson-enter-text">进入学习 →</text>
+              </view>
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <!-- 主列表态 -->
+      <view v-else-if="loading" class="loading-center">
+        <text class="loading-center-text">加载中…</text>
+      </view>
+      <view v-else-if="courseCards.length == 0" class="empty">
+        <text class="empty-text">暂无符合条件的学习</text>
+      </view>
+      <view v-else class="list">
+        <view
+          v-for="c in courseCards"
+          :key="'c-' + c.id"
+          class="course-card"
+          @click="goCourseDetail(c.id)"
+        >
+          <image v-if="c.cover.length > 0" class="cover" :src="c.cover" mode="aspectFill"></image>
+          <view class="card-body" :class="c.cover.length == 0 ? 'no-cover' : ''">
+            <view class="meta-row">
+              <text v-if="c.rawLevel.length > 0" class="tag" :class="c.levelClass">{{ c.rawLevel }}</text>
+              <text v-if="c.rawLanguage.length > 0" class="tag" :class="c.langClass">{{ c.langText }}</text>
+            </view>
+            <view class="course-title">
+              <text class="course-title-text">{{ c.title }}</text>
+            </view>
+            <view v-if="c.description.length > 0" class="course-desc">
+              <text class="course-desc-text">{{ c.description }}</text>
+            </view>
+            <view class="card-actions">
+              <text class="lessons-count">共收录 {{ c.poemCount }} 首</text>
+              <view class="act-group">
+                <view class="link" @click.stop="goCourseDetail(c.id)">
+                  <text class="link-text">阅读</text>
+                </view>
+              </view>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+  </scroll-view>
+</template>
+
+<script setup lang="uts">
+import { Course, LessonSearchItem, SearchResult } from '@/common/types.uts'
+import { initLocalDb, getCourses, searchLocalDb, getSearchHistory, pushSearchHistory, clearSearchHistory } from '@/common/local-db.uts'
+import { langLabel, levelTagClass, langTagClass, numStr } from '@/common/poem.uts'
+import { isVoiceSearchAvailable, startVoiceSearch, cancelVoiceSearch, cleanVoiceText } from '@/common/speech.uts'
+
+type HlPart = {
+  t : string
+  m : boolean
+}
+
+type SegTab = {
+  label : string
+  value : string
+}
+
+type CourseCard = {
+  id : number
+  title : string
+  description : string
+  cover : string
+  rawLevel : string
+  rawLanguage : string
+  langText : string
+  levelClass : string
+  langClass : string
+  lessonCount : number
+  poemCount : number
+  titleParts : HlPart[]
+  descParts : HlPart[]
+}
+
+type LessonCard = {
+  lessonId : number
+  lessonTitle : string
+  courseTitle : string
+  rawLevel : string
+  rawLanguage : string
+  langText : string
+  levelClass : string
+  langClass : string
+  titleParts : HlPart[]
+  courseTitleParts : HlPart[]
+}
+
+initLocalDb()
+
+const query = ref('')
+const effectiveQuery = ref('')
+const tab = ref('all')
+const loading = ref(false)
+const searchLoading = ref(false)
+const voiceListening = ref(false)
+const voiceTip = ref('')
+const voiceTipOk = ref(false)
+const history = ref<string[]>([] as string[])
+const allCourses = ref<Course[]>(getCourses())
+const searchResult = ref<SearchResult>({
+  courses: [] as Course[],
+  lessons: [] as LessonSearchItem[],
+} as SearchResult)
+
+let debounceTimer = -1
+
+onLoad(() : void => {
+  history.value = getSearchHistory()
+})
+
+onUnload(() : void => {
+  if (debounceTimer >= 0) {
+    clearTimeout(debounceTimer)
+    debounceTimer = -1
+  }
+  cancelVoiceSearch()
+})
+
+function setTab(value : string) : void {
+  tab.value = value
+}
+
+/** 关键词高亮：按匹配位置切分文本片段 */
+function hlParts(text : string, keyword : string) : HlPart[] {
+  const src = text
+  const q = keyword.trim()
+  if (q.length == 0 || src.length == 0) {
+    const one : HlPart[] = [{ t: src, m: false } as HlPart]
+    return one
+  }
+  const parts : HlPart[] = [] as HlPart[]
+  const lowerSrc = src.toLowerCase()
+  const lowerQ = q.toLowerCase()
+  let from = 0
+  while (from < src.length) {
+    const idx = lowerSrc.indexOf(lowerQ, from)
+    if (idx < 0) {
+      parts.push({ t: src.substring(from), m: false } as HlPart)
+      break
+    }
+    if (idx > from) {
+      parts.push({ t: src.substring(from, idx), m: false } as HlPart)
+    }
+    parts.push({ t: src.substring(idx, idx + q.length), m: true } as HlPart)
+    from = idx + q.length
+  }
+  if (parts.length == 0) parts.push({ t: src, m: false } as HlPart)
+  return parts
+}
+
+function toCourseCard(c : Course, q : string) : CourseCard {
+  const card : CourseCard = {
+    id: c.id,
+    title: c.title,
+    description: c.description,
+    cover: c.cover,
+    rawLevel: c.level,
+    rawLanguage: c.language,
+    langText: langLabel(c.language),
+    levelClass: levelTagClass(c.level),
+    langClass: langTagClass(c.language),
+    lessonCount: c.lessonCount,
+    poemCount: c.poemCount,
+    titleParts: hlParts(c.title, q),
+    descParts: hlParts(c.description, q),
+  } as CourseCard
+  return card
+}
+
+function toLessonCard(l : LessonSearchItem, q : string) : LessonCard {
+  const card : LessonCard = {
+    lessonId: l.lessonId,
+    lessonTitle: l.lessonTitle,
+    courseTitle: l.courseTitle,
+    rawLevel: l.courseLevel,
+    rawLanguage: l.courseLanguage,
+    langText: langLabel(l.courseLanguage),
+    levelClass: levelTagClass(l.courseLevel),
+    langClass: langTagClass(l.courseLanguage),
+    titleParts: hlParts(l.lessonTitle, q),
+    courseTitleParts: hlParts(l.courseTitle, q),
+  } as LessonCard
+  return card
+}
+
+function doSearch(q : string) : void {
+  searchLoading.value = true
+  searchResult.value = searchLocalDb(q)
+  searchLoading.value = false
+}
+
+function clearQuery() : void {
+  query.value = ''
+  effectiveQuery.value = ''
+  tab.value = 'all'
+  searchResult.value = {
+    courses: [] as Course[],
+    lessons: [] as LessonSearchItem[],
+  } as SearchResult
+}
+
+function pushHistory(q : string) : void {
+  history.value = pushSearchHistory(q, history.value)
+}
+
+function onInput(e : UniInputEvent) : void {
+  query.value = e.detail.value
+  voiceTip.value = ''
+  if (debounceTimer >= 0) {
+    clearTimeout(debounceTimer)
+    debounceTimer = -1
+  }
+  debounceTimer = setTimeout(() : void => {
+    debounceTimer = -1
+    const q = query.value.trim()
+    if (q.length == 0) {
+      clearQuery()
+      return
+    }
+    if (q != effectiveQuery.value) pushHistory(q)
+    effectiveQuery.value = q
+    doSearch(q)
+  }, 320)
+}
+
+function onConfirm(e : UniInputConfirmEvent) : void {
+  query.value = e.detail.value
+  const q = query.value.trim()
+  if (q.length == 0) {
+    clearQuery()
+    return
+  }
+  if (q != effectiveQuery.value) pushHistory(q)
+  effectiveQuery.value = q
+  doSearch(q)
+}
+
+function applyHistory(h : string) : void {
+  query.value = h
+  effectiveQuery.value = h
+  doSearch(h)
+}
+
+function clearHistory() : void {
+  history.value = [] as string[]
+  // 同步清空本地持久化的搜索历史，避免重启后「最近搜索」又出现
+  clearSearchHistory()
+}
+
+const voiceIcon = computed<string>(() : string => {
+  return voiceListening.value ? '/static/icons/ic-mic-active.png' : '/static/icons/ic-mic.png'
+})
+
+function stopVoice() : void {
+  cancelVoiceSearch()
+  voiceListening.value = false
+}
+
+/** 语音搜索：点击麦克风开始/取消，识别结果自动填入并检索 */
+function toggleVoiceSearch() : void {
+  if (voiceListening.value) {
+    stopVoice()
+    voiceTip.value = ''
+    return
+  }
+  if (!isVoiceSearchAvailable()) {
+    voiceTipOk.value = false
+    voiceTip.value = '当前设备未安装离线语音识别服务，请使用键盘输入'
+    return
+  }
+  voiceTipOk.value = true
+  voiceTip.value = '正在聆听，请说出诗词名称…'
+  voiceListening.value = true
+  startVoiceSearch((partial : string) : void => {
+    if (!voiceListening.value) return
+    voiceTip.value = '正在聆听：' + partial
+  }, (text : string) : void => {
+    voiceListening.value = false
+    const q = cleanVoiceText(text)
+    if (q.length == 0) {
+      voiceTipOk.value = false
+      voiceTip.value = '没有听清，请点击麦克风再说一次'
+      return
+    }
+    query.value = q
+    effectiveQuery.value = q
+    pushHistory(q)
+    voiceTipOk.value = true
+    voiceTip.value = '已识别：“' + q + '”'
+    doSearch(q)
+  }, (msg : string) : void => {
+    voiceListening.value = false
+    voiceTipOk.value = false
+    voiceTip.value = msg
+  })
+}
+
+// ---------- 派生状态 ----------
+const isSearching = computed<boolean>(() : boolean => effectiveQuery.value.length > 0)
+const searchCourses = computed<Course[]>(() : Course[] => searchResult.value.courses)
+const searchLessons = computed<LessonSearchItem[]>(() : LessonSearchItem[] => searchResult.value.lessons)
+const searchTotal = computed<number>(() : number => searchCourses.value.length + searchLessons.value.length)
+const showCourses = computed<boolean>(() : boolean => tab.value == 'all' || tab.value == 'courses')
+const showLessons = computed<boolean>(() : boolean => tab.value == 'all' || tab.value == 'lessons')
+const visibleCount = computed<number>(() : number => {
+  let n = 0
+  if (showCourses.value) n += searchCourses.value.length
+  if (showLessons.value) n += searchLessons.value.length
+  return n
+})
+
+const segTabs = computed<SegTab[]>(() : SegTab[] => {
+  const list : SegTab[] = [] as SegTab[]
+  list.push({ label: '全部 (' + searchTotal.value.toString() + ')', value: 'all' } as SegTab)
+  list.push({ label: '学习 (' + searchCourses.value.length.toString() + ')', value: 'courses' } as SegTab)
+  list.push({ label: '资源 (' + searchLessons.value.length.toString() + ')', value: 'lessons' } as SegTab)
+  return list
+})
+
+const courseCards = computed<CourseCard[]>(() : CourseCard[] => {
+  const list : CourseCard[] = [] as CourseCard[]
+  const src = allCourses.value
+  for (let i = 0; i < src.length; i++) list.push(toCourseCard(src[i], ''))
+  return list
+})
+
+const searchCourseCards = computed<CourseCard[]>(() : CourseCard[] => {
+  const list : CourseCard[] = [] as CourseCard[]
+  const src = searchResult.value.courses
+  const q = effectiveQuery.value
+  for (let i = 0; i < src.length; i++) list.push(toCourseCard(src[i], q))
+  return list
+})
+
+const searchLessonCards = computed<LessonCard[]>(() : LessonCard[] => {
+  const list : LessonCard[] = [] as LessonCard[]
+  const src = searchResult.value.lessons
+  const q = effectiveQuery.value
+  for (let i = 0; i < src.length; i++) list.push(toLessonCard(src[i], q))
+  return list
+})
+
+// ---------- 交互 ----------
+function goExplore() : void {
+  uni.navigateTo({ url: '/pages/explore/index' })
+}
+
+function goCourseDetail(id : number) : void {
+  uni.navigateTo({ url: '/pages/course-detail/index?id=' + numStr(id) })
+}
+
+function goLessonDetail(id : number) : void {
+  uni.navigateTo({ url: '/pages/lesson-detail/index?id=' + numStr(id) })
+}
+</script>
+
+<style>
+.page-scroll {
+  flex: 1;
+  background-color: #f8faf6;
+}
+.page {
+  padding-top: 12px;
+  padding-bottom: 60px;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+
+/* 搜索栏 */
+.search-bar {
+  margin-bottom: 6px;
+}
+.search-box {
+  flex-direction: row;
+  align-items: center;
+  background-color: #ffffff;
+  border-radius: 20px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  padding-left: 12px;
+  padding-right: 12px;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.05);
+}
+.search-icon {
+  width: 16px;
+  height: 16px;
+  margin-right: 7px;
+  flex-shrink: 0;
+}
+.search-input {
+  flex: 1;
+  font-size: 14px;
+  height: 28px;
+}
+.voice-btn {
+  margin-left: 8px;
+  padding: 2px;
+}
+.voice-icon {
+  width: 22px;
+  height: 22px;
+}
+.asr-tip {
+  padding-top: 4px;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+.asr-tip-text {
+  font-size: 11px;
+  color: #fa8c16;
+}
+.asr-tip-text.listening-text {
+  color: #389e0d;
+}
+.voice-icon.listening {
+  opacity: 0.5;
+}
+.loading-center {
+  padding-top: 40px;
+  padding-bottom: 40px;
+  align-items: center;
+}
+.loading-center-text {
+  color: #999999;
+  font-size: 13px;
+}
+
+/* 寻找知识入口 */
+.explore-entry {
+  flex-direction: row;
+  align-items: center;
+  margin-top: 8px;
+  margin-bottom: 4px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  padding-left: 12px;
+  padding-right: 12px;
+  background-color: #f6ffed;
+  border-width: 1px;
+  border-style: dashed;
+  border-color: #a5c9a8;
+  border-radius: 8px;
+}
+.ex-plus {
+  font-size: 15px;
+  font-weight: bold;
+  color: #2e7d32;
+  margin-right: 5px;
+  flex-shrink: 0;
+}
+.ex-text {
+  font-size: 13px;
+  font-weight: bold;
+  color: #2e7d32;
+  flex: 1;
+}
+.ex-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: #389e0d;
+  background-color: #ffffff;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  border-radius: 10px;
+  padding-top: 1px;
+  padding-bottom: 1px;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
+.search-history {
+  flex-direction: row;
+  align-items: center;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.his-label {
+  font-size: 12px;
+  color: #6b7280;
+  margin-right: 4px;
+}
+.his-tags {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.his-tag {
+  background-color: #fffbe6;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #ffe58f;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  padding-left: 8px;
+  padding-right: 8px;
+  border-radius: 4px;
+  margin-right: 5px;
+  margin-top: 2px;
+  margin-bottom: 2px;
+}
+.his-tag-text {
+  font-size: 11px;
+  color: #b8860b;
+}
+.his-clear {
+  font-size: 11px;
+  color: #389e0d;
+  margin-left: 6px;
+}
+
+.seg-tabs {
+  flex-direction: row;
+  margin-top: 6px;
+  margin-bottom: 10px;
+}
+.seg-item {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  padding-left: 12px;
+  padding-right: 12px;
+  margin-right: 6px;
+  border-radius: 12px;
+  background-color: #f3f4f6;
+}
+.seg-item.active {
+  background-color: #2e7d32;
+}
+.seg-text {
+  font-size: 13px;
+  color: #6b7280;
+}
+.seg-text.active-text {
+  color: #ffffff;
+}
+
+.empty {
+  padding-top: 60px;
+  padding-bottom: 60px;
+  padding-left: 12px;
+  padding-right: 12px;
+  align-items: center;
+}
+.empty-text {
+  font-size: 13px;
+  color: #bbbbbb;
+  line-height: 23px;
+  text-align: center;
+}
+
+.block {
+  margin-bottom: 12px;
+}
+.block-title {
+  margin-bottom: 6px;
+}
+.block-title-text {
+  font-size: 15px;
+  font-weight: bold;
+  color: #2e7d32;
+}
+
+.course-card {
+  flex-direction: row;
+  background-color: #ffffff;
+  border-radius: 10px;
+  overflow: hidden;
+  margin-bottom: 12px;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.06);
+}
+.cover {
+  width: 100px;
+  height: 100px;
+  background-color: #e5e7eb;
+  flex-shrink: 0;
+}
+.card-body {
+  flex: 1;
+  min-width: 0;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+.card-body.no-cover {
+  padding-top: 14px;
+}
+.meta-row {
+  flex-direction: row;
+  margin-bottom: 4px;
+  flex-wrap: wrap;
+}
+.tag {
+  font-size: 10px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  padding-left: 7px;
+  padding-right: 7px;
+  border-radius: 3px;
+  margin-right: 5px;
+  margin-bottom: 2px;
+}
+.tag-lv-green {
+  background-color: #f6ffed;
+  color: #389e0d;
+}
+.tag-lv-gold {
+  background-color: #fffbe6;
+  color: #b8860b;
+}
+.tag-lv-red {
+  background-color: #fff1f0;
+  color: #cf1322;
+}
+.tag-lv-default {
+  background-color: #f3f4f6;
+  color: #6b7280;
+}
+.tag-lang-volcano {
+  background-color: #fff7e6;
+  color: #d46b08;
+}
+.tag-lang-blue {
+  background-color: #e6f7ff;
+  color: #1890ff;
+}
+.tag-lang-zh {
+  background-color: #f6ffed;
+  color: #389e0d;
+}
+.course-title {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+.course-title-text {
+  font-size: 16px;
+  font-weight: bold;
+  color: #1f2937;
+}
+.course-desc {
+  margin-top: 4px;
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+.course-desc-text {
+  font-size: 12px;
+  color: #9ca3af;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+.hl-mark {
+  color: #2e7d32;
+  background-color: #f6ffed;
+  border-radius: 2px;
+}
+.card-actions {
+  margin-top: 8px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+.lessons-count {
+  font-size: 11px;
+  color: #9ca3af;
+}
+.act-group {
+  flex-direction: row;
+}
+.link {
+  margin-left: 10px;
+}
+.link-text {
+  font-size: 12px;
+  color: #2e7d32;
+  font-weight: bold;
+}
+
+.lesson-card {
+  background-color: #ffffff;
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 8px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
+}
+.lesson-title {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+.lesson-title-text {
+  font-size: 14px;
+  color: #1f2937;
+  font-weight: 500;
+}
+.lesson-course {
+  margin-top: 3px;
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+.lesson-course-text {
+  font-size: 11px;
+  color: #9ca3af;
+}
+.lesson-enter {
+  margin-top: 6px;
+}
+.lesson-enter-text {
+  font-size: 12px;
+  color: #2e7d32;
+  font-weight: bold;
+}
+</style>

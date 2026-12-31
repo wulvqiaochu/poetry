@@ -1,0 +1,25 @@
+/**
+ * 单字识字卡插图：全部使用随包内置图片（static/chars/{Unicode 码点}.jpg），完全离线，不发起网络请求
+ */
+import { CharacterEntry } from './types.uts'
+
+export type CharImageResolveResult = {
+  local : string
+  remote : string
+}
+
+/** 获取随包内置的单字插图路径 */
+export function getLocalCharImage(character : string) : string {
+  const codeVal = character.length > 0 ? character.charCodeAt(0) : 0
+  const code = codeVal == null ? 0 : codeVal
+  return '/static/chars/' + code.toString() + '.jpg'
+}
+
+/** 依据字典条目返回本地插图路径；remote 恒为空，不再联网下载 */
+export function resolveCharImage(entry : CharacterEntry) : CharImageResolveResult {
+  const res : CharImageResolveResult = {
+    local: getLocalCharImage(entry.character),
+    remote: '',
+  } as CharImageResolveResult
+  return res
+}

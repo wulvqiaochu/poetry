@@ -1,0 +1,661 @@
+<template>
+  <view id="splash-root" class="splash">
+    <!-- 背景装饰 -->
+    <view class="bg-glow glow-1"></view>
+    <view class="bg-glow glow-2"></view>
+    <view id="cloud-1" class="cloud cloud-1">
+      <view class="cloud-part cloud-part-a"></view>
+      <view class="cloud-part cloud-part-b"></view>
+    </view>
+    <view id="cloud-2" class="cloud cloud-2">
+      <view class="cloud-part cloud-part-a"></view>
+      <view class="cloud-part cloud-part-b"></view>
+    </view>
+
+    <!-- 顶部品牌 -->
+    <view id="brand" class="brand" :style="{ marginTop: (statusBarHeight + 26) + 'px' }">
+      <image class="brand-logo" src="/static/logo.png" mode="aspectFit"></image>
+      <view class="brand-text">
+        <text class="brand-name">游鹍</text>
+        <text class="brand-slogan">国学启蒙 · 快乐奔跑</text>
+      </view>
+    </view>
+
+    <!-- 地面跑道 -->
+    <view class="ground">
+      <view class="ground-hill"></view>
+      <view class="stripes-clip">
+        <view id="stripes" class="stripes-box">
+          <view class="ground-stripe"></view>
+          <view class="ground-stripe"></view>
+          <view class="ground-stripe"></view>
+          <view class="ground-stripe"></view>
+          <view class="ground-stripe"></view>
+          <view class="ground-stripe"></view>
+          <view class="ground-stripe"></view>
+          <view class="ground-stripe"></view>
+          <view class="ground-stripe"></view>
+          <view class="ground-stripe"></view>
+          <view class="ground-stripe"></view>
+          <view class="ground-stripe"></view>
+          <view class="ground-stripe"></view>
+          <view class="ground-stripe"></view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 速度线 -->
+    <view class="speed-lines">
+      <view id="line-1" class="speed-line speed-line-1"></view>
+      <view id="line-2" class="speed-line speed-line-2"></view>
+      <view id="line-3" class="speed-line speed-line-3"></view>
+      <view id="line-4" class="speed-line speed-line-4"></view>
+      <view id="line-5" class="speed-line speed-line-5"></view>
+      <view id="line-6" class="speed-line speed-line-6"></view>
+      <view id="line-7" class="speed-line speed-line-7"></view>
+      <view id="line-8" class="speed-line speed-line-8"></view>
+    </view>
+
+    <!-- 奔跑的小男孩 -->
+    <view class="runner-anchor">
+      <view id="runner-wrap" class="runner-wrap">
+        <view id="runner" class="runner">
+          <image class="runner-img" src="/static/splash/boy.png" mode="aspectFit"></image>
+        </view>
+        <view id="shadow" class="shadow"></view>
+        <view id="puff-1" class="dust-puff"></view>
+        <view id="puff-2" class="dust-puff"></view>
+        <view id="puff-3" class="dust-puff"></view>
+        <view id="puff-4" class="dust-puff"></view>
+        <view id="puff-5" class="dust-puff"></view>
+      </view>
+    </view>
+
+    <!-- 底部进度 -->
+    <view class="footer">
+      <view class="progress-track">
+        <view class="progress-fill" :style="{ width: progressWidth }"></view>
+      </view>
+      <text class="footer-tip">正在奔向国学世界…</text>
+    </view>
+
+    <!-- 跳过按钮 -->
+    <view class="skip-btn" :style="{ top: (statusBarHeight + 12) + 'px' }" @click="skip">
+      <text class="skip-text">跳过</text>
+    </view>
+  </view>
+</template>
+
+<script setup lang="uts">
+
+const MIN_SHOW_MS = 1800
+const FALLBACK_SHOW_MS = 3200
+const SAFETY_MAX_MS = 35000
+
+const progress = ref(0)
+const statusBarHeight = ref(0)
+
+const progressWidth = computed<string>(() : string => {
+  return Math.round(progress.value).toString() + '%'
+})
+
+let audioCtx : InnerAudioContext | null = null
+let animations : UniAnimation[] = []
+let finished = false
+let audioStarted = false
+let startedAt = 0
+
+let fallbackTimer : number | null = null
+let fallbackTick : number | null = null
+let safetyTimer : number | null = null
+let minDelayTimer : number | null = null
+let leaveTimer : number | null = null
+
+function clearTimers() : void {
+  if (fallbackTimer != null) {
+    clearTimeout(fallbackTimer!)
+    fallbackTimer = null
+  }
+  if (fallbackTick != null) {
+    clearInterval(fallbackTick!)
+    fallbackTick = null
+  }
+  if (safetyTimer != null) {
+    clearTimeout(safetyTimer!)
+    safetyTimer = null
+  }
+  if (minDelayTimer != null) {
+    clearTimeout(minDelayTimer!)
+    minDelayTimer = null
+  }
+}
+
+function stopAudio() : void {
+  const ctx = audioCtx
+  audioCtx = null
+  if (ctx != null) {
+    try {
+      ctx!.stop()
+    } catch (e) {
+      console.log('[splash] stop audio failed', e)
+    }
+    try {
+      ctx!.destroy()
+    } catch (e) {
+      console.log('[splash] destroy audio failed', e)
+    }
+  }
+}
+
+function cancelAnimations() : void {
+  for (let i = 0; i < animations.length; i++) {
+    try {
+      animations[i].cancel()
+    } catch (e) {
+      console.log('[splash] cancel animation failed', e)
+    }
+  }
+  animations = [] as UniAnimation[]
+}
+
+function enterApp() : void {
+  if (finished) return
+  finished = true
+  clearTimers()
+  stopAudio()
+  progress.value = 100
+
+  // 根节点淡出，然后进入首页
+  const root = uni.getElementById('splash-root')
+  if (root != null) {
+    try {
+      root!.animate([
+        { opacity: '1' } as UniAnimationKeyframe,
+        { opacity: '0' } as UniAnimationKeyframe,
+      ], { duration: 260, fill: 'forwards' } as UniAnimationOption)
+    } catch (e) {
+      console.log('[splash] fade out failed', e)
+    }
+  }
+  leaveTimer = setTimeout(() => {
+    leaveTimer = null
+    uni.switchTab({ url: '/pages/home/index' })
+  }, 280)
+}
+
+/** 音频不可用时降级：无声动画播放约 3.2 秒后进入首页 */
+function startFallback() : void {
+  if (finished || fallbackTimer != null) return
+  const start = Date.now()
+  fallbackTick = setInterval(() => {
+    const pct = Math.min(100, ((Date.now() - start) / FALLBACK_SHOW_MS) * 100)
+    if (pct > progress.value) progress.value = pct
+  }, 60)
+  fallbackTimer = setTimeout(() => {
+    fallbackTimer = null
+    enterApp()
+  }, FALLBACK_SHOW_MS)
+}
+
+function skip() : void {
+  enterApp()
+}
+
+function startAudio() : void {
+  try {
+    const ctx = uni.createInnerAudioContext()
+    audioCtx = ctx
+    ctx.src = '/static/splash/startup.m4a'
+    ctx.autoplay = false
+    ctx.onPlay(() => {
+      audioStarted = true
+    })
+    ctx.onTimeUpdate(() => {
+      if (audioCtx == null) return
+      const c = audioCtx!
+      if (c.duration > 0) {
+        const pct = Math.min(99, (c.currentTime / c.duration) * 100)
+        if (pct > progress.value) progress.value = pct
+      }
+    })
+    ctx.onEnded(() => {
+      if (finished) return
+      progress.value = 100
+      const elapsed = Date.now() - startedAt
+      if (elapsed < MIN_SHOW_MS) {
+        minDelayTimer = setTimeout(() => {
+          minDelayTimer = null
+          enterApp()
+        }, MIN_SHOW_MS - elapsed)
+      } else {
+        enterApp()
+      }
+    })
+    ctx.onError((err) => {
+      console.log('[splash] audio error', err)
+      if (finished) return
+      if (audioStarted) {
+        enterApp()
+      } else {
+        startFallback()
+      }
+    })
+    ctx.play()
+  } catch (e) {
+    console.log('[splash] start audio failed', e)
+    startFallback()
+  }
+}
+
+/** 关键帧动画：uni-app x App 端不支持 CSS @keyframes，统一使用 UniElement.animate API */
+function setupAnimations() : void {
+  // 顶部品牌淡入下滑
+  const brand = uni.getElementById('brand')
+  if (brand != null) {
+    try {
+      const a = brand!.animate([
+        { transform: 'translateY(-18px)', opacity: '0' } as UniAnimationKeyframe,
+        { transform: 'translateY(0px)', opacity: '1' } as UniAnimationKeyframe,
+      ], { duration: 650, easing: 'ease-out', fill: 'forwards' } as UniAnimationOption)
+      if (a != null) animations.push(a!)
+    } catch (e) { console.log('[splash] anim brand failed', e) }
+  }
+
+  // 小男孩从左侧冲入
+  const runnerWrap = uni.getElementById('runner-wrap')
+  if (runnerWrap != null) {
+    try {
+      const a = runnerWrap!.animate([
+        { offset: 0, transform: 'translateX(-420px)', opacity: '0' } as UniAnimationKeyframe,
+        { offset: 0.35, transform: 'translateX(-250px)', opacity: '1' } as UniAnimationKeyframe,
+        { offset: 1, transform: 'translateX(0px)', opacity: '1' } as UniAnimationKeyframe,
+      ], { duration: 900, easing: 'ease-out', fill: 'forwards' } as UniAnimationOption)
+      if (a != null) animations.push(a!)
+    } catch (e) { console.log('[splash] anim runnerIn failed', e) }
+  }
+
+  // 小男孩原地奔跑：上下弹跳 + 左右摇摆 + 挤压拉伸
+  const runner = uni.getElementById('runner')
+  if (runner != null) {
+    try {
+      const a = runner!.animate([
+        { offset: 0, transform: 'translateX(-5px) translateY(0px) rotate(-4deg) scaleX(1.02) scaleY(0.97)' } as UniAnimationKeyframe,
+        { offset: 0.25, transform: 'translateX(0px) translateY(-14px) rotate(0deg) scaleX(0.985) scaleY(1.02)' } as UniAnimationKeyframe,
+        { offset: 0.5, transform: 'translateX(5px) translateY(0px) rotate(4deg) scaleX(1.02) scaleY(0.97)' } as UniAnimationKeyframe,
+        { offset: 0.75, transform: 'translateX(0px) translateY(-14px) rotate(0deg) scaleX(0.985) scaleY(1.02)' } as UniAnimationKeyframe,
+        { offset: 1, transform: 'translateX(-5px) translateY(0px) rotate(-4deg) scaleX(1.02) scaleY(0.97)' } as UniAnimationKeyframe,
+      ], { duration: 520, iterations: Infinity, easing: 'ease-in-out' } as UniAnimationOption)
+      if (a != null) animations.push(a!)
+    } catch (e) { console.log('[splash] anim runner failed', e) }
+  }
+
+  // 脚下影子随弹跳缩放
+  const shadow = uni.getElementById('shadow')
+  if (shadow != null) {
+    try {
+      const a = shadow!.animate([
+        { offset: 0, transform: 'scaleX(1)', opacity: '0.9' } as UniAnimationKeyframe,
+        { offset: 0.5, transform: 'scaleX(0.72)', opacity: '0.5' } as UniAnimationKeyframe,
+        { offset: 1, transform: 'scaleX(1)', opacity: '0.9' } as UniAnimationKeyframe,
+      ], { duration: 520, iterations: Infinity, easing: 'ease-in-out' } as UniAnimationOption)
+      if (a != null) animations.push(a!)
+    } catch (e) { console.log('[splash] anim shadow failed', e) }
+  }
+
+  // 速度线：从右向左掠过
+  const lineDurations = [660, 540, 780, 580, 700, 520, 740, 600]
+  const lineDelays = [0, 180, 340, 100, 420, 260, 500, 80]
+  for (let i = 0; i < 8; i++) {
+    const el = uni.getElementById('line-' + (i + 1).toString())
+    if (el == null) continue
+    try {
+      const a = el!.animate([
+        { offset: 0, transform: 'translateX(0px)', opacity: '0' } as UniAnimationKeyframe,
+        { offset: 0.12, transform: 'translateX(-50px)', opacity: '0.9' } as UniAnimationKeyframe,
+        { offset: 1, transform: 'translateX(-460px)', opacity: '0' } as UniAnimationKeyframe,
+      ], {
+        duration: lineDurations[i],
+        delay: lineDelays[i],
+        iterations: Infinity,
+        easing: 'linear',
+      } as UniAnimationOption)
+      if (a != null) animations.push(a!)
+    } catch (e) { console.log('[splash] anim line failed', e) }
+  }
+
+  // 脚下扬尘
+  const puffDelays = [0, 190, 380, 570, 760]
+  for (let i = 0; i < 5; i++) {
+    const el = uni.getElementById('puff-' + (i + 1).toString())
+    if (el == null) continue
+    try {
+      const a = el!.animate([
+        { offset: 0, transform: 'translateX(0px) translateY(0px) scale(0.4)', opacity: '0' } as UniAnimationKeyframe,
+        { offset: 0.18, transform: 'translateX(-12px) translateY(-6px) scale(0.9)', opacity: '0.85' } as UniAnimationKeyframe,
+        { offset: 1, transform: 'translateX(-86px) translateY(-20px) scale(1.7)', opacity: '0' } as UniAnimationKeyframe,
+      ], {
+        duration: 950,
+        delay: puffDelays[i],
+        iterations: Infinity,
+        easing: 'linear',
+      } as UniAnimationOption)
+      if (a != null) animations.push(a!)
+    } catch (e) { console.log('[splash] anim puff failed', e) }
+  }
+
+  // 跑道条纹向左滚动（每 54px 一个周期，平移 7 个周期 = 378px 无缝循环）
+  const stripes = uni.getElementById('stripes')
+  if (stripes != null) {
+    try {
+      const a = stripes!.animate([
+        { transform: 'translateX(0px)' } as UniAnimationKeyframe,
+        { transform: 'translateX(-378px)' } as UniAnimationKeyframe,
+      ], { duration: 420, iterations: Infinity, easing: 'linear' } as UniAnimationOption)
+      if (a != null) animations.push(a!)
+    } catch (e) { console.log('[splash] anim stripes failed', e) }
+  }
+
+  // 云朵缓慢漂移
+  const cloud1 = uni.getElementById('cloud-1')
+  if (cloud1 != null) {
+    try {
+      const a = cloud1!.animate([
+        { transform: 'translateX(0px)' } as UniAnimationKeyframe,
+        { transform: 'translateX(16px)' } as UniAnimationKeyframe,
+      ], { duration: 7000, iterations: Infinity, direction: 'alternate', easing: 'ease-in-out' } as UniAnimationOption)
+      if (a != null) animations.push(a!)
+    } catch (e) { console.log('[splash] anim cloud1 failed', e) }
+  }
+  const cloud2 = uni.getElementById('cloud-2')
+  if (cloud2 != null) {
+    try {
+      const a = cloud2!.animate([
+        { transform: 'translateX(0px)' } as UniAnimationKeyframe,
+        { transform: 'translateX(-14px)' } as UniAnimationKeyframe,
+      ], { duration: 9000, iterations: Infinity, direction: 'alternate', easing: 'ease-in-out', delay: 600 } as UniAnimationOption)
+      if (a != null) animations.push(a!)
+    } catch (e) { console.log('[splash] anim cloud2 failed', e) }
+  }
+}
+
+onReady(() => {
+  const info = uni.getWindowInfo()
+  statusBarHeight.value = info.statusBarHeight
+  startedAt = Date.now()
+  setupAnimations()
+  startAudio()
+  safetyTimer = setTimeout(() => {
+    safetyTimer = null
+    enterApp()
+  }, SAFETY_MAX_MS)
+})
+
+onUnload(() => {
+  clearTimers()
+  if (leaveTimer != null) {
+    clearTimeout(leaveTimer!)
+    leaveTimer = null
+  }
+  stopAudio()
+  cancelAnimations()
+})
+</script>
+
+<style>
+.splash {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  align-items: center;
+  background-image: linear-gradient(to bottom, #cdeeff, #e9f7ea);
+}
+
+/* ---------- 背景装饰 ---------- */
+.bg-glow {
+  position: absolute;
+  border-radius: 999px;
+  opacity: 0.6;
+}
+.glow-1 {
+  width: 210px;
+  height: 210px;
+  right: -60px;
+  top: -50px;
+  background-color: #fff3b0;
+}
+.glow-2 {
+  width: 170px;
+  height: 170px;
+  left: -70px;
+  top: 240px;
+  background-color: #b7f0c8;
+}
+.cloud {
+  position: absolute;
+  width: 74px;
+  height: 22px;
+  border-radius: 11px;
+  background-color: rgba(255, 255, 255, 0.85);
+}
+.cloud-1 {
+  top: 150px;
+  left: 28px;
+}
+.cloud-2 {
+  top: 230px;
+  right: 26px;
+  width: 60px;
+  height: 18px;
+}
+.cloud-part {
+  position: absolute;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.85);
+}
+.cloud-part-a {
+  width: 38px;
+  height: 38px;
+  left: 12px;
+  top: -18px;
+}
+.cloud-part-b {
+  width: 26px;
+  height: 26px;
+  right: 12px;
+  top: -11px;
+}
+
+/* ---------- 顶部品牌 ---------- */
+.brand {
+  position: relative;
+  z-index: 3;
+  flex-direction: row;
+  align-items: center;
+  opacity: 0;
+}
+.brand-logo {
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
+}
+.brand-text {
+  margin-left: 10px;
+}
+.brand-name {
+  font-size: 28px;
+  font-weight: bold;
+  color: #1f3b1f;
+  letter-spacing: 3px;
+}
+.brand-slogan {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #4f7a4f;
+  letter-spacing: 1px;
+}
+
+/* ---------- 地面跑道 ---------- */
+.ground {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 30%;
+  z-index: 1;
+  overflow: hidden;
+  background-image: linear-gradient(to bottom, #8fd35a, #4f9e3c);
+}
+.ground-hill {
+  position: absolute;
+  left: -30px;
+  right: -30px;
+  top: -32px;
+  height: 80px;
+  border-radius: 40px;
+  background-color: #a6e06f;
+}
+.stripes-clip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 26%;
+  height: 12px;
+  overflow: hidden;
+}
+.stripes-box {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 756px;
+  height: 11px;
+  flex-direction: row;
+}
+.ground-stripe {
+  width: 21px;
+  height: 11px;
+  border-radius: 6px;
+  margin-right: 33px;
+  background-color: rgba(255, 255, 255, 0.7);
+}
+
+/* ---------- 速度线 ---------- */
+.speed-lines {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 120px;
+  height: 300px;
+  z-index: 1;
+}
+.speed-line {
+  position: absolute;
+  right: -120px;
+  height: 4px;
+  border-radius: 2px;
+  opacity: 0;
+  background-image: linear-gradient(to right, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.95));
+}
+.speed-line-1 { top: 8px; width: 150px; }
+.speed-line-2 { top: 50px; width: 100px; }
+.speed-line-3 { top: 92px; width: 180px; }
+.speed-line-4 { top: 134px; width: 120px; }
+.speed-line-5 { top: 176px; width: 160px; }
+.speed-line-6 { top: 218px; width: 110px; }
+.speed-line-7 { top: 260px; width: 140px; }
+.speed-line-8 { top: 294px; width: 96px; }
+
+/* ---------- 奔跑的小男孩 ---------- */
+.runner-anchor {
+  position: absolute;
+  left: 50%;
+  bottom: 25%;
+  width: 180px;
+  height: 270px;
+  margin-left: -90px;
+  z-index: 2;
+}
+.runner-wrap {
+  position: relative;
+  width: 180px;
+  height: 270px;
+  opacity: 0;
+}
+.runner {
+  width: 180px;
+  height: 270px;
+}
+.runner-img {
+  width: 180px;
+  height: 270px;
+}
+.shadow {
+  position: absolute;
+  left: 50%;
+  bottom: -8px;
+  width: 104px;
+  height: 20px;
+  margin-left: -52px;
+  border-radius: 10px;
+  background-color: rgba(31, 71, 24, 0.25);
+}
+.dust-puff {
+  position: absolute;
+  bottom: 8px;
+  left: 72px;
+  width: 13px;
+  height: 13px;
+  border-radius: 7px;
+  opacity: 0;
+  background-color: rgba(255, 255, 255, 0.85);
+}
+
+/* ---------- 底部进度 ---------- */
+.footer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  align-items: center;
+  padding-top: 12px;
+  padding-bottom: 28px;
+}
+.progress-track {
+  width: 170px;
+  height: 5px;
+  border-radius: 3px;
+  overflow: hidden;
+  background-color: rgba(255, 255, 255, 0.45);
+}
+.progress-fill {
+  height: 5px;
+  border-radius: 3px;
+  background-color: #ffffff;
+}
+.footer-tip {
+  margin-top: 8px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.95);
+  letter-spacing: 1px;
+}
+
+/* ---------- 跳过按钮 ---------- */
+.skip-btn {
+  position: absolute;
+  right: 16px;
+  z-index: 6;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  padding-left: 15px;
+  padding-right: 15px;
+  border-radius: 16px;
+  background-color: rgba(255, 255, 255, 0.82);
+  border-width: 1px;
+  border-style: solid;
+  border-color: rgba(56, 158, 13, 0.35);
+}
+.skip-text {
+  font-size: 12px;
+  color: #2e7d32;
+}
+</style>

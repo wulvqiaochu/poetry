@@ -1,0 +1,1174 @@
+<template>
+  <scroll-view class="page-scroll" scroll-y="true">
+    <view v-if="notFound" class="empty">
+      <text class="empty-text">资源不存在</text>
+    </view>
+
+    <view v-else class="page">
+      <!-- 头部 -->
+      <view class="header">
+        <view class="back-row" @click="goBack">
+          <text class="back-row-text">‹ 返回学习</text>
+        </view>
+        <view class="meta-row">
+          <view class="tag-green" @click="openLessonPicker">
+            <text class="tag-green-text">第 {{ orderIndexText }} 课</text>
+            <text class="caret">▾</text>
+          </view>
+          <text v-if="courseTitle.length > 0" class="meta-course">{{ courseTitle }}</text>
+        </view>
+        <view class="header-title" :class="hasIntro ? 'clickable' : ''" @click="openIntro">
+          <text class="header-title-text">{{ currentPoem.title.length > 0 ? currentPoem.title : lessonTitle }}</text>
+          <text v-if="hasIntro" class="title-info">ⓘ</text>
+        </view>
+        <text v-if="poemSubtitle.length > 0" class="header-subtitle">{{ poemSubtitle }}</text>
+
+        <!-- 多首切换 -->
+        <view v-if="poems.length > 1" class="poem-switch">
+          <view class="poem-switch-top">
+            <text class="poem-switch-label">本课共 {{ poems.length }} 首</text>
+            <view class="poem-chips">
+              <view
+                v-for="(p, i) in poems"
+                :key="p.id"
+                class="poem-chip"
+                :class="i == poemIndex ? 'active' : ''"
+                @click="selectPoem(i)"
+              >
+                <text class="poem-chip-text" :class="i == poemIndex ? 'active-text' : ''">{{ i + 1 }}</text>
+              </view>
+            </view>
+          </view>
+          <text class="poem-switch-name">{{ currentPoem.title }}</text>
+        </view>
+
+        <!-- 资源概述图 -->
+        <view v-if="contentMd.length > 0" class="header-cover" :style="{ height: overviewHeight + 'px' }">
+          <image
+            v-if="!overviewFailed && overviewSrc.length > 0"
+            class="overview-img"
+            :src="overviewSrc"
+            mode="aspectFit"
+            @error="openOverviewError"
+            @click="openIntro"
+          ></image>
+          <view v-else class="overview-fallback" @click="openIntro">
+            <text class="overview-fallback-text">{{ lessonTitle }}</text>
+          </view>
+        </view>
+      </view>
+
+      <!-- Tabs -->
+      <scroll-view class="tabs" direction="horizontal" :show-scrollbar="false">
+        <view class="tabs-inner">
+          <view
+            v-for="t in tabs"
+            :key="t.key"
+            class="tab"
+            :class="activeKey == t.key ? 'active' : ''"
+            @click="setTab(t.key)"
+          >
+            <text class="tab-text" :class="activeKey == t.key ? 'active-text' : ''">{{ t.label }}</text>
+            <view v-if="activeKey == t.key" class="tab-line"></view>
+          </view>
+        </view>
+      </scroll-view>
+
+      <!-- 内容区 -->
+      <view class="tab-body">
+        <!-- 诗词 -->
+        <view v-if="activeKey == 'poem'" class="tab-content">
+          <view v-if="hasPoem" class="poem-card">
+            <PoemViewer :key="currentPoem.id" :poem="currentPoem" @charClick="openChar" />
+          </view>
+          <view v-else class="empty-tab">
+            <text class="empty-tab-text">本课无诗词</text>
+          </view>
+        </view>
+
+        <!-- 词汇 -->
+        <view v-else-if="activeKey == 'vocab'" class="tab-content">
+          <view class="vocab-list">
+            <view v-for="v in currentPoem.vocabularies" :key="v.id" class="vocab-col">
+              <view class="vocab-item">
+                <text class="vocab-word">{{ v.word }}</text>
+                <text class="vocab-pinyin">{{ v.pinyin }}</text>
+                <text class="vocab-translation">{{ v.translation }}</text>
+                <text class="vocab-example">{{ v.example }}</text>
+              </view>
+            </view>
+          </view>
+        </view>
+
+        <!-- 语法 -->
+        <view v-else-if="activeKey == 'grammar'" class="tab-content">
+          <view class="grammar-list">
+            <view v-for="(g, gi) in grammarCards" :key="g.id" class="grammar-item">
+              <text class="q-num">第 {{ g.numText }} 题</text>
+              <text class="q-text">{{ g.question }}</text>
+              <view class="q-options">
+                <view
+                  v-for="(opt, oi) in g.options"
+                  :key="oi"
+                  class="q-option"
+                  :class="opt.cls"
+                  @click="chooseGrammar(gi, opt.text)"
+                >
+                  <text class="q-option-text">{{ opt.text }}</text>
+                </view>
+              </view>
+              <view v-if="g.hasAnswer" class="q-explain">
+                <text class="q-explain-text">{{ g.explanation }}</text>
+              </view>
+            </view>
+          </view>
+        </view>
+
+        <!-- 听力 -->
+        <view v-else-if="activeKey == 'listening'" class="tab-content">
+          <view class="listening-list">
+            <view v-for="(q, li) in listeningCards" :key="q.id" class="listening-item">
+              <text class="q-num">第 {{ q.numText }} 题</text>
+              <view class="btn-tts-sm" @click="speakListen(q.audioText)">
+                <text class="btn-tts-sm-text">🔊 播放标准音</text>
+              </view>
+              <view class="q-text listening-q">
+                <text class="q-text">{{ q.question }}</text>
+              </view>
+              <view class="q-options">
+                <view
+                  v-for="(opt, oi) in q.options"
+                  :key="oi"
+                  class="q-option"
+                  :class="opt.cls"
+                  @click="chooseListening(li, opt.text)"
+                >
+                  <text class="q-option-text">{{ opt.text }}</text>
+                </view>
+              </view>
+              <view v-if="q.hasAnswer" class="q-explain">
+                <text class="q-explain-text">{{ q.explanation }}</text>
+              </view>
+            </view>
+          </view>
+        </view>
+
+        <!-- 口语跟读 -->
+        <view v-else-if="activeKey == 'speaking'" class="tab-content">
+          <view v-if="hasPoem" class="speaking-block">
+            <view class="section-title">
+              <text class="section-title-text">跟读：{{ currentPoem.title }}</text>
+            </view>
+            <view class="speaking-actions">
+              <view class="btn-tts" @click="speakPoem">
+                <text class="btn-tts-text">🔊 听标准音</text>
+              </view>
+            </view>
+            <view class="poem-text">
+              <text class="poem-text-inner">{{ speakingText }}</text>
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <!-- 选择第几课 -->
+      <view v-if="pickerVisible" class="picker-mask" @click="closePicker">
+        <view class="picker-sheet" :style="{ maxHeight: pickerSheetMaxH + 'px' }" @click.stop>
+          <view class="picker-head">
+            <text class="picker-title">选择第几课</text>
+            <text class="picker-close" @click="closePicker">✕</text>
+          </view>
+          <scroll-view class="picker-list" scroll-y="true" :style="{ height: pickerListH + 'px' }">
+            <view v-if="siblingItems.length == 0" class="picker-empty">
+              <text class="picker-empty-text">暂无其他资源</text>
+            </view>
+            <view
+              v-for="l in siblingItems"
+              :key="l.id"
+              class="picker-item"
+              :class="l.isCurrent ? 'active' : ''"
+              @click="goLesson(l.id)"
+            >
+              <text class="picker-index">第 {{ l.orderText }} 课</text>
+              <text class="picker-name">{{ l.title }}</text>
+              <text v-if="l.isCurrent" class="picker-current">当前</text>
+            </view>
+          </scroll-view>
+        </view>
+      </view>
+
+      <!-- 资源简介弹框 -->
+      <view v-if="introVisible" class="picker-mask" @click="closeIntro">
+        <view class="picker-sheet intro-sheet" :style="{ maxHeight: introSheetMaxH + 'px' }" @click.stop>
+          <view class="picker-head">
+            <text class="picker-title">{{ lessonTitle }}</text>
+            <text class="picker-close" @click="closeIntro">✕</text>
+          </view>
+          <scroll-view class="intro-body" scroll-y="true" :style="{ height: introBodyH + 'px' }">
+            <text class="intro-text">{{ plainContent }}</text>
+          </scroll-view>
+        </view>
+      </view>
+
+      <!-- 单字卡片弹窗 -->
+      <CharacterModal
+        :visible="charModalVisible"
+        :char="charModalChar"
+        :vocabularies="charModalVocabularies"
+        :contextPinyin="charModalPinyin"
+        :contextSay="charModalSay"
+        @close="closeCharModal"
+      />
+    </view>
+  </scroll-view>
+</template>
+
+<script setup lang="uts">
+import { Lesson, Poem, GrammarExercise, ListeningQuestion, Vocabulary, CharClickPayload } from '@/common/types.uts'
+import { initLocalDb, getLessonById, getCourseByLessonId, getCourseById } from '@/common/local-db.uts'
+import { cleanMarkdown, authorLine, numStr, poemSpeechText } from '@/common/poem.uts'
+import { isTTSAvailable, speakText, stopTTS } from '@/common/tts.uts'
+import { getTtsRate } from '@/common/tts-settings.uts'
+import PoemViewer from '@/components/poem/PoemViewer.uvue'
+import CharacterModal from '@/components/poem/CharacterModal.uvue'
+
+type TabItem = {
+  key : string
+  label : string
+}
+
+type OptionItem = {
+  text : string
+  cls : string
+}
+
+type GrammarCard = {
+  id : number
+  numText : string
+  question : string
+  options : OptionItem[]
+  explanation : string
+  hasAnswer : boolean
+}
+
+type ListeningCard = {
+  id : number
+  numText : string
+  audioText : string
+  question : string
+  options : OptionItem[]
+  explanation : string
+  hasAnswer : boolean
+}
+
+type SiblingItem = {
+  id : number
+  orderText : string
+  title : string
+  isCurrent : boolean
+}
+
+function emptyPoem() : Poem {
+  return {
+    id: 0,
+    lessonId: 0,
+    title: '',
+    author: '',
+    dynasty: '',
+    language: 'zh',
+    text: '',
+    displayText: '',
+    translation: '',
+    annotation: '',
+    ttsText: '',
+    coverImage: '',
+    dailyRecommended: false,
+    vocabularies: [] as Vocabulary[],
+    pinyin: [] as string[],
+    fixes: [],
+  } as Poem
+}
+
+initLocalDb()
+
+const notFound = ref(false)
+const lessonTitle = ref('')
+const lessonId = ref(0)
+const orderIndex = ref(0)
+const contentMd = ref('')
+const overviewImage = ref('')
+const overviewSrc = ref('')
+const overviewFailed = ref(false)
+/** 按 16:9 自适应宽度计算概述图高度，让整张插图完整、饱满展示 */
+const overviewHeight = computed<number>(() : number => {
+  try {
+    const w = uni.getWindowInfo().windowWidth
+    // 页面左右各 16px 内边距，按内容区宽度取 16:9
+    let h = Math.round((w - 32) * 9 / 16)
+    if (h < 160) h = 160
+    return h
+  } catch (e) {
+    return 196
+  }
+})
+const courseId = ref(0)
+const courseTitle = ref('')
+const poems = ref<Poem[]>([] as Poem[])
+const grammarExercises = ref<GrammarExercise[]>([] as GrammarExercise[])
+const listeningQuestions = ref<ListeningQuestion[]>([] as ListeningQuestion[])
+const siblingLessons = ref<Lesson[]>([] as Lesson[])
+
+const poemIndex = ref(0)
+const activeKey = ref('poem')
+
+const userAnswers = ref<string[]>([] as string[])
+const listenAnswers = ref<string[]>([] as string[])
+
+// 弹层
+const pickerVisible = ref(false)
+const introVisible = ref(false)
+const charModalVisible = ref(false)
+const charModalChar = ref('')
+const charModalVocabularies = ref<Vocabulary[]>([] as Vocabulary[])
+const charModalPinyin = ref('')
+const charModalSay = ref('')
+
+const ttsAvailable = isTTSAvailable()
+
+// 窗口尺寸（uni-app x Android 不支持 vh，用 px 计算弹层高度）
+const winInfo = uni.getWindowInfo()
+const winH = winInfo.windowHeight
+const pickerSheetMaxH = Math.floor(winH * 0.7)
+const introSheetMaxH = Math.floor(winH * 0.76)
+const introBodyH = Math.floor(winH * 0.58)
+
+const orderIndexText = computed<string>(() : string => numStr(orderIndex.value))
+
+const plainContent = computed<string>(() : string => cleanMarkdown(contentMd.value))
+
+const hasIntro = computed<boolean>(() : boolean => plainContent.value.length > 0)
+
+const hasPoem = computed<boolean>(() : boolean => poems.value.length > 0)
+
+const currentPoem = computed<Poem>(() : Poem => {
+  const list = poems.value
+  const idx = poemIndex.value
+  if (list.length == 0) return emptyPoem()
+  if (idx < 0 || idx >= list.length) return list[0]
+  return list[idx]
+})
+
+const poemSubtitle = computed<string>(() : string => {
+  const p = currentPoem.value
+  const parts : string[] = [] as string[]
+  if (p.author.length > 0) parts.push(p.author)
+  if (p.dynasty.length > 0) parts.push(p.dynasty)
+  let s = ''
+  for (let i = 0; i < parts.length; i++) {
+    if (i > 0) s += ' · '
+    s += parts[i]
+  }
+  return s
+})
+
+const speakingText = computed<string>(() : string => {
+  if (!hasPoem.value) return ''
+  return currentPoem.value.displayText
+})
+
+const tabs = computed<TabItem[]>(() : TabItem[] => {
+  const t : TabItem[] = [] as TabItem[]
+  t.push({ key: 'poem', label: '诗词' } as TabItem)
+  if (hasPoem.value) t.push({ key: 'speaking', label: '口语跟读' } as TabItem)
+  const vc = currentPoem.value.vocabularies == null ? 0 : currentPoem.value.vocabularies.length
+  if (vc > 0) t.push({ key: 'vocab', label: '词汇 (' + vc.toString() + ')' } as TabItem)
+  const gc = grammarExercises.value.length
+  if (gc > 0) t.push({ key: 'grammar', label: '语法 (' + gc.toString() + ')' } as TabItem)
+  const lc = listeningQuestions.value.length
+  if (lc > 0) t.push({ key: 'listening', label: '听力 (' + lc.toString() + ')' } as TabItem)
+  return t
+})
+
+function buildOptions(options : string[], answer : string, selected : string) : OptionItem[] {
+  const res : OptionItem[] = [] as OptionItem[]
+  for (let i = 0; i < options.length; i++) {
+    const opt = options[i]
+    let cls = ''
+    if (selected.length > 0) {
+      if (opt == answer) cls = 'right'
+      else if (opt == selected) cls = 'wrong'
+    }
+    res.push({ text: opt, cls: cls } as OptionItem)
+  }
+  return res
+}
+
+const grammarCards = computed<GrammarCard[]>(() : GrammarCard[] => {
+  const list : GrammarCard[] = [] as GrammarCard[]
+  const src = grammarExercises.value
+  const ans = userAnswers.value
+  for (let i = 0; i < src.length; i++) {
+    const g = src[i]
+    const selected = i < ans.length ? ans[i] : ''
+    const opts = g.options == null ? ([] as string[]) : g.options
+    list.push({
+      id: g.id,
+      numText: (i + 1).toString(),
+      question: g.question,
+      options: buildOptions(opts, g.answer, selected),
+      explanation: g.explanation,
+      hasAnswer: selected.length > 0,
+    } as GrammarCard)
+  }
+  return list
+})
+
+const listeningCards = computed<ListeningCard[]>(() : ListeningCard[] => {
+  const list : ListeningCard[] = [] as ListeningCard[]
+  const src = listeningQuestions.value
+  const ans = listenAnswers.value
+  for (let i = 0; i < src.length; i++) {
+    const q = src[i]
+    const selected = i < ans.length ? ans[i] : ''
+    const opts = q.options == null ? ([] as string[]) : q.options
+    list.push({
+      id: q.id,
+      numText: (i + 1).toString(),
+      audioText: q.audioText,
+      question: q.question,
+      options: buildOptions(opts, q.answer, selected),
+      explanation: q.explanation,
+      hasAnswer: selected.length > 0,
+    } as ListeningCard)
+  }
+  return list
+})
+
+const siblingItems = computed<SiblingItem[]>(() : SiblingItem[] => {
+  const list : SiblingItem[] = [] as SiblingItem[]
+  const src = siblingLessons.value
+  for (let i = 0; i < src.length; i++) {
+    list.push({
+      id: src[i].id,
+      orderText: numStr(src[i].orderIndex),
+      title: src[i].title,
+      isCurrent: src[i].id == lessonId.value,
+    } as SiblingItem)
+  }
+  return list
+})
+
+const pickerListH = computed<number>(() : number => {
+  const n = siblingItems.value.length
+  let h = n * 52 + 4
+  const max = Math.floor(winH * 0.56)
+  if (h > max) h = max
+  if (h < 80) h = 80
+  return h
+})
+
+function normalizeTitle(s : string) : string {
+  return s.replace(/[《》<>·—\s-]/g, '')
+}
+
+function defaultPoemIndex(list : Poem[], title : string) : number {
+  const key = normalizeTitle(title)
+  for (let i = 0; i < list.length; i++) {
+    if (normalizeTitle(list[i].title) == key) return i
+  }
+  return 0
+}
+
+function loadSiblings(cid : number) : void {
+  const course = getCourseById(cid)
+  if (course == null) return
+  const src = course.lessons == null ? ([] as Lesson[]) : course.lessons
+  const sorted : Lesson[] = [] as Lesson[]
+  for (let i = 0; i < src.length; i++) sorted.push(src[i])
+  for (let i = 0; i < sorted.length; i++) {
+    for (let j = i + 1; j < sorted.length; j++) {
+      if (sorted[j].orderIndex < sorted[i].orderIndex) {
+        const tmp = sorted[i]
+        sorted[i] = sorted[j]
+        sorted[j] = tmp
+      }
+    }
+  }
+  siblingLessons.value = sorted
+}
+
+onLoad((options : OnLoadOptions) : void => {
+  const raw = options['id']
+  if (raw == null) {
+    notFound.value = true
+    return
+  }
+  const id = Number.parseInt(raw as string)
+  const lesson = getLessonById(id)
+  if (lesson == null) {
+    notFound.value = true
+    return
+  }
+  lessonId.value = lesson.id
+  lessonTitle.value = lesson.title
+  orderIndex.value = lesson.orderIndex
+  contentMd.value = lesson.contentMd == null ? '' : lesson.contentMd
+  overviewImage.value = lesson.overviewImage == null ? '' : lesson.overviewImage
+  overviewSrc.value = overviewImage.value
+  overviewFailed.value = false
+  poems.value = lesson.poems == null ? ([] as Poem[]) : lesson.poems
+  grammarExercises.value = lesson.grammarExercises == null ? ([] as GrammarExercise[]) : lesson.grammarExercises
+  listeningQuestions.value = lesson.listeningQuestions == null ? ([] as ListeningQuestion[]) : lesson.listeningQuestions
+
+  // 初始化答题数组
+  const ga : string[] = [] as string[]
+  for (let i = 0; i < grammarExercises.value.length; i++) ga.push('')
+  userAnswers.value = ga
+  const la : string[] = [] as string[]
+  for (let i = 0; i < listeningQuestions.value.length; i++) la.push('')
+  listenAnswers.value = la
+
+  poemIndex.value = defaultPoemIndex(poems.value, lesson.title)
+
+  const course = getCourseByLessonId(lesson.id)
+  if (course != null) {
+    courseId.value = course.id
+    courseTitle.value = course.title
+    loadSiblings(course.id)
+  }
+})
+
+onUnload(() : void => {
+  stopTTS()
+})
+
+// ---------- 交互 ----------
+function setTab(key : string) : void {
+  activeKey.value = key
+}
+
+function selectPoem(i : number) : void {
+  if (i == poemIndex.value) return
+  poemIndex.value = i
+  // 切换诗词后回到「诗词」页签，避免停留在新诗不存在的页签（如无词汇时的「词汇」）
+  activeKey.value = 'poem'
+  stopTTS()
+  charModalVisible.value = false
+}
+
+// 概述图只使用随包本地图片；加载失败时显示文字占位，不联网
+function openOverviewError() : void {
+  overviewFailed.value = true
+}
+
+function openIntro() : void {
+  if (plainContent.value.length > 0) introVisible.value = true
+}
+
+function closeIntro() : void {
+  introVisible.value = false
+}
+
+function openLessonPicker() : void {
+  pickerVisible.value = true
+}
+
+function closePicker() : void {
+  pickerVisible.value = false
+}
+
+function goLesson(id : number) : void {
+  pickerVisible.value = false
+  if (id == lessonId.value) return
+  uni.redirectTo({ url: '/pages/lesson-detail/index?id=' + numStr(id) })
+}
+
+function goBack() : void {
+  if (courseId.value > 0) {
+    uni.redirectTo({ url: '/pages/course-detail/index?id=' + numStr(courseId.value) })
+  } else {
+    uni.navigateBack()
+  }
+}
+
+function chooseGrammar(gi : number, opt : string) : void {
+  const arr = userAnswers.value.slice()
+  if (gi >= 0 && gi < arr.length) {
+    arr[gi] = opt
+    userAnswers.value = arr
+  }
+}
+
+function chooseListening(li : number, opt : string) : void {
+  const arr = listenAnswers.value.slice()
+  if (li >= 0 && li < arr.length) {
+    arr[li] = opt
+    listenAnswers.value = arr
+  }
+}
+
+function speakWithToast(text : string) : void {
+  if (text.length == 0) return
+  if (!ttsAvailable) {
+    uni.showToast({ title: '当前环境暂不支持语音朗读', icon: 'none' })
+    return
+  }
+  stopTTS()
+  speakText(text, 'zh-CN', getTtsRate(), () : void => {
+  }, (msg : string) : void => {
+    uni.showToast({ title: msg, icon: 'none' })
+  })
+}
+
+function speakListen(audioText : string) : void {
+  speakWithToast(audioText)
+}
+
+function speakPoem() : void {
+  if (!hasPoem.value) return
+  // 与诗词页一致：朗读文本做多音字校正
+  speakWithToast(poemSpeechText(currentPoem.value))
+}
+
+function openChar(payload : CharClickPayload) : void {
+  charModalChar.value = payload.char
+  charModalVocabularies.value = payload.vocabularies == null ? ([] as Vocabulary[]) : payload.vocabularies
+  charModalPinyin.value = payload.contextPinyin
+  charModalSay.value = payload.contextSay
+  charModalVisible.value = true
+}
+
+function closeCharModal() : void {
+  charModalVisible.value = false
+}
+</script>
+
+<style>
+.page-scroll {
+  flex: 1;
+  background-color: #f5f6f7;
+}
+.page {
+  padding-bottom: 20px;
+}
+.empty {
+  padding-top: 100px;
+  padding-bottom: 80px;
+  align-items: center;
+}
+.empty-text {
+  font-size: 14px;
+  color: #bbbbbb;
+}
+.empty-tab {
+  padding-top: 20px;
+  padding-bottom: 20px;
+  align-items: center;
+}
+.empty-tab-text {
+  font-size: 13px;
+  color: #9ca3af;
+}
+
+.header {
+  background-color: #ffffff;
+  padding-top: 14px;
+  padding-bottom: 12px;
+  padding-left: 16px;
+  padding-right: 16px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
+}
+.back-row {
+  margin-bottom: 8px;
+}
+.back-row-text {
+  font-size: 13px;
+  color: #389e0d;
+}
+.meta-row {
+  flex-direction: row;
+  align-items: center;
+}
+.tag-green {
+  flex-direction: row;
+  align-items: center;
+  background-color: #f6ffed;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  padding-top: 1px;
+  padding-bottom: 1px;
+  padding-left: 7px;
+  padding-right: 7px;
+  border-radius: 4px;
+}
+.tag-green-text {
+  font-size: 11px;
+  color: #389e0d;
+}
+.caret {
+  font-size: 10px;
+  color: #389e0d;
+  margin-left: 2px;
+}
+.meta-course {
+  font-size: 12px;
+  color: #9ca3af;
+  margin-left: 6px;
+}
+.header-title {
+  flex-direction: row;
+  align-items: center;
+  margin-top: 6px;
+}
+.header-title-text {
+  font-size: 18px;
+  font-weight: bold;
+  color: #1f2937;
+}
+.title-info {
+  font-size: 13px;
+  color: #9ca3af;
+  margin-left: 4px;
+}
+.header-subtitle {
+  margin-top: 3px;
+  font-size: 12px;
+  color: #9ca3af;
+}
+
+.poem-switch {
+  margin-top: 8px;
+  padding: 8px 10px;
+  background-color: #f6ffed;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #d9f7be;
+  border-radius: 7px;
+}
+.poem-switch-top {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.poem-switch-label {
+  font-size: 12px;
+  color: #6b7280;
+  margin-right: 6px;
+}
+.poem-chips {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.poem-chip {
+  min-width: 26px;
+  height: 26px;
+  padding-left: 5px;
+  padding-right: 5px;
+  border-radius: 13px;
+  background-color: #ffffff;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  align-items: center;
+  justify-content: center;
+  margin-right: 6px;
+  margin-top: 2px;
+  margin-bottom: 2px;
+}
+.poem-chip.active {
+  background-image: linear-gradient(135deg, #52c41a, #389e0d);
+  border-color: #389e0d;
+}
+.poem-chip-text {
+  font-size: 13px;
+  font-weight: bold;
+  color: #389e0d;
+}
+.poem-chip-text.active-text {
+  color: #ffffff;
+}
+.poem-switch-name {
+  margin-top: 5px;
+  font-size: 12px;
+  color: #389e0d;
+  font-weight: 500;
+}
+
+.header-cover {
+  margin-top: 8px;
+  border-radius: 8px;
+  overflow: hidden;
+  background-color: #f6ffed;
+}
+.overview-img {
+  width: 100%;
+  height: 100%;
+}
+.overview-fallback {
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+}
+.overview-fallback-text {
+  font-family: KaiTi, STKaiti, serif;
+  font-size: 17px;
+  color: #389e0d;
+}
+
+.tabs {
+  width: 100%;
+  height: 44px;
+  background-color: #ffffff;
+  border-bottom-width: 1px;
+  border-bottom-style: solid;
+  border-bottom-color: #f3f4f6;
+}
+.tabs-inner {
+  flex-direction: row;
+  align-items: center;
+  height: 44px;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+.tab {
+  flex-shrink: 0;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  padding-left: 11px;
+  padding-right: 11px;
+  position: relative;
+}
+.tab-text {
+  font-size: 13px;
+  color: #6b7280;
+  white-space: nowrap;
+}
+.tab-text.active-text {
+  color: #389e0d;
+  font-weight: 500;
+}
+.tab-line {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  margin-left: -12px;
+  width: 24px;
+  height: 3px;
+  background-color: #52c41a;
+  border-radius: 2px;
+}
+
+.tab-body {
+  width: 100%;
+}
+.tab-content {
+  padding: 12px;
+}
+
+/* 诗词 */
+.poem-card {
+  background-color: #ffffff;
+  border-radius: 10px;
+  padding: 16px;
+  margin-bottom: 12px;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.05);
+}
+.poem-text {
+  margin-top: 8px;
+  padding: 12px;
+  background-image: linear-gradient(135deg, #fafafa, #f6ffed);
+  border-radius: 6px;
+}
+.poem-text-inner {
+  font-family: KaiTi, STKaiti, serif;
+  font-size: 17px;
+  line-height: 35px;
+  color: #1f2937;
+  text-align: center;
+  white-space: pre-line;
+}
+.section-title {
+  margin-bottom: 4px;
+}
+.section-title-text {
+  font-size: 13px;
+  font-weight: 500;
+  color: #389e0d;
+}
+
+/* 词汇 */
+.vocab-list {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+.vocab-col {
+  width: 50%;
+  padding: 4px;
+}
+.vocab-item {
+  background-color: #ffffff;
+  border-radius: 7px;
+  padding: 10px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+.vocab-word {
+  font-size: 16px;
+  font-weight: bold;
+  color: #1f2937;
+}
+.vocab-pinyin {
+  font-size: 11px;
+  color: #389e0d;
+  margin-top: 2px;
+}
+.vocab-translation {
+  font-size: 12px;
+  color: #6b7280;
+  margin-top: 5px;
+}
+.vocab-example {
+  font-size: 11px;
+  color: #9ca3af;
+  margin-top: 3px;
+}
+
+/* 语法 / 听力 */
+.grammar-item,
+.listening-item {
+  background-color: #ffffff;
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 10px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
+}
+.q-num {
+  font-size: 11px;
+  color: #389e0d;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+.q-text {
+  font-size: 14px;
+  color: #1f2937;
+  font-weight: 500;
+}
+.listening-q {
+  margin-top: 8px;
+}
+.q-options {
+  margin-top: 8px;
+}
+.q-option {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  padding-left: 10px;
+  padding-right: 10px;
+  background-color: #f9fafb;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e5e7eb;
+  border-radius: 5px;
+  margin-bottom: 6px;
+}
+.q-option-text {
+  font-size: 13px;
+  color: #374151;
+}
+.q-option.right {
+  border-color: #52c41a;
+  background-color: #f6ffed;
+}
+.q-option.right .q-option-text {
+  color: #389e0d;
+}
+.q-option.wrong {
+  border-color: #ffa39e;
+  background-color: #fff1f0;
+}
+.q-option.wrong .q-option-text {
+  color: #cf1322;
+}
+.q-explain {
+  margin-top: 8px;
+  background-color: #f0fdf4;
+  border-radius: 5px;
+  padding: 8px;
+}
+.q-explain-text {
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 19px;
+}
+
+.btn-tts {
+  background-image: linear-gradient(135deg, #52c41a, #389e0d);
+  border-radius: 6px;
+  height: 36px;
+  padding-left: 16px;
+  padding-right: 16px;
+  align-items: center;
+  justify-content: center;
+}
+.btn-tts.listening {
+  background-image: linear-gradient(135deg, #ff7875, #ff4d4f);
+}
+.btn-tts-text {
+  color: #ffffff;
+  font-size: 13px;
+}
+.btn-tts-sm {
+  align-self: flex-start;
+  background-color: #f6ffed;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  border-radius: 5px;
+  height: 30px;
+  padding-left: 12px;
+  padding-right: 12px;
+  align-items: center;
+  justify-content: center;
+}
+.btn-tts-sm-text {
+  color: #389e0d;
+  font-size: 12px;
+}
+
+/* 口语 */
+.speaking-block {
+  background-color: #ffffff;
+  border-radius: 8px;
+  padding: 14px;
+  margin-bottom: 10px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
+}
+.speaking-actions {
+  flex-direction: row;
+  margin-bottom: 10px;
+}
+.speaking-actions .btn-tts {
+  margin-right: 8px;
+}
+.transcript {
+  margin-top: 10px;
+  background-color: #f0fdf4;
+  border-radius: 5px;
+  padding: 8px;
+}
+.transcript-text {
+  font-size: 13px;
+  color: #389e0d;
+}
+.hint {
+  margin-top: 8px;
+}
+.hint-text {
+  font-size: 12px;
+  color: #9ca3af;
+}
+
+/* 选择第几课 / 简介弹层 */
+.picker-mask {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  background-color: rgba(0, 0, 0, 0.45);
+  z-index: 1200;
+  justify-content: flex-end;
+}
+.picker-sheet {
+  width: 100%;
+  background-color: #ffffff;
+  border-top-left-radius: 14px;
+  border-top-right-radius: 14px;
+  padding-top: 12px;
+  padding-bottom: 20px;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+.picker-head {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.picker-title {
+  font-size: 15px;
+  font-weight: bold;
+  color: #1f2937;
+}
+.picker-close {
+  font-size: 16px;
+  color: #9ca3af;
+  padding: 4px 6px;
+}
+.picker-list {
+  width: 100%;
+}
+.picker-empty {
+  padding-top: 20px;
+  padding-bottom: 20px;
+  align-items: center;
+}
+.picker-empty-text {
+  font-size: 13px;
+  color: #9ca3af;
+}
+.picker-item {
+  flex-direction: row;
+  align-items: center;
+  padding-top: 13px;
+  padding-bottom: 13px;
+  padding-left: 4px;
+  padding-right: 4px;
+  border-bottom-width: 1px;
+  border-bottom-style: solid;
+  border-bottom-color: #f3f4f6;
+}
+.picker-item.active {
+  background-color: #f6ffed;
+  border-radius: 6px;
+}
+.picker-index {
+  flex-shrink: 0;
+  min-width: 66px;
+  font-size: 12px;
+  color: #389e0d;
+  font-weight: 500;
+}
+.picker-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  color: #1f2937;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+.picker-current {
+  flex-shrink: 0;
+  margin-left: 6px;
+  font-size: 10px;
+  color: #389e0d;
+  background-color: #f6ffed;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  border-radius: 4px;
+  padding-top: 1px;
+  padding-bottom: 1px;
+  padding-left: 5px;
+  padding-right: 5px;
+}
+.intro-text {
+  font-size: 14px;
+  color: #4b5563;
+  line-height: 27px;
+  white-space: pre-line;
+}
+</style>

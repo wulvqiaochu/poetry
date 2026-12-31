@@ -1,0 +1,599 @@
+<template>
+  <view class="poem-viewer">
+    <!-- 朗读工具栏 -->
+    <view class="pv-toolbar">
+      <view
+        v-if="hasText"
+        class="pv-btn-primary"
+        :class="speaking ? 'ghost' : ''"
+        @click="togglePoemSpeak"
+      >
+        <text class="pv-btn-primary-text" :class="speaking ? 'ghost-text' : ''">{{ speakBtnText }}</text>
+      </view>
+      <view v-if="speaking" class="pv-btn-stop" @click="stopAll">
+        <text class="pv-btn-stop-text">停止</text>
+      </view>
+      <view v-if="ttsAvailable" class="pv-rate">
+        <text class="pv-rate-label">语速</text>
+        <slider
+          class="pv-slider"
+          :value="rateInt"
+          :min="50"
+          :max="150"
+          :step="1"
+          activeColor="#52c41a"
+          backgroundColor="#e5e7eb"
+          blockColor="#52c41a"
+          :blockSize="20"
+          @changing="onRateChanging"
+          @change="onRateChange"
+        />
+        <text class="pv-rate-value">{{ rateText }}</text>
+      </view>
+    </view>
+
+    <view v-if="!ttsAvailable" class="pv-alert">
+      <text class="pv-alert-text">当前环境未找到可用语音，朗读功能受限</text>
+    </view>
+
+    <!-- 中文诗词：教学卡片 / 书法典雅 -->
+    <view v-if="isZh">
+      <view class="pv-segmented">
+        <view
+          class="pv-seg-item"
+          :class="mode == 'cards' ? 'active' : ''"
+          @click="setMode('cards')"
+        >
+          <text class="pv-seg-text" :class="mode == 'cards' ? 'pv-seg-text-active' : ''">字卡</text>
+        </view>
+        <view
+          class="pv-seg-item"
+          :class="mode == 'calligraphy' ? 'active' : ''"
+          @click="setMode('calligraphy')"
+        >
+          <text class="pv-seg-text" :class="mode == 'calligraphy' ? 'pv-seg-text-active' : ''">书法</text>
+        </view>
+      </view>
+
+      <view class="pv-view-wrap">
+        <PoemLineView
+          v-if="mode == 'cards'"
+          :poem="poem"
+          :pinyin="pinyinList"
+          :highlightSeq="highlightSeq"
+          @charClick="onChar"
+        />
+        <CalligraphyView
+          v-else
+          :poem="poem"
+          :pinyin="pinyinList"
+          :highlightSeq="highlightSeq"
+          @charClick="onChar"
+        />
+      </view>
+    </view>
+
+    <!-- 非中文：直接展示原文 -->
+    <view v-else>
+      <view class="pv-alert">
+        <text class="pv-alert-text">单字学习仅支持中文诗词，英文诗词暂不提供单字点击学习功能。</text>
+      </view>
+      <view class="pv-plain">
+        <text class="pv-plain-text">{{ poem.displayText }}</text>
+      </view>
+    </view>
+
+    <!-- 译文 -->
+    <view v-if="poem.translation.length > 0" class="pv-section">
+      <view class="pv-section-head">
+        <text class="pv-section-title">译文</text>
+        <view class="pv-btn-sm" :class="speakingTranslation ? 'ghost' : ''" @click="toggleTranslationSpeak">
+          <text class="pv-btn-sm-text">{{ speakingTranslation ? '停止' : '朗读译文' }}</text>
+        </view>
+      </view>
+      <text class="pv-section-body">{{ poem.translation }}</text>
+    </view>
+
+    <!-- 注释 -->
+    <view v-if="poem.annotation.length > 0" class="pv-section">
+      <text class="pv-section-title">注释</text>
+      <text class="pv-section-body">{{ poem.annotation }}</text>
+    </view>
+  </view>
+</template>
+
+<script setup lang="uts">
+import { Poem, PolyFix, CharClickPayload, Vocabulary } from '@/common/types.uts'
+import { PoemChar, isPunctuation, authorSpeech, numStr, poemSpeechText } from '@/common/poem.uts'
+import { isTTSAvailable, speakText, stopTTS } from '@/common/tts.uts'
+import { getTtsRate, setTtsRate } from '@/common/tts-settings.uts'
+import PoemLineView from './PoemLineView.uvue'
+import CalligraphyView from './CalligraphyView.uvue'
+
+type SpeechChunk = {
+  text : string
+  count : number
+  seqOffset : number
+  isTitle : boolean
+}
+
+const emit = defineEmits(['charClick'])
+const props = defineProps({
+  poem: {
+    type: Object as PropType<Poem>,
+    required: true
+  }
+})
+
+const ttsAvailable = isTTSAvailable()
+const mode = ref('cards')
+const speaking = ref(false)
+const paused = ref(false)
+const speakingTranslation = ref(false)
+const rate = ref(getTtsRate())
+const highlightSeq = ref(-1)
+
+let chunks : SpeechChunk[] = [] as SpeechChunk[]
+let chunkIndex = -1
+let runToken = 0
+let resumeLocal = 0
+let tickTimer = -1
+let currentSeqOffset = -1
+
+const isZh = computed<boolean>(() : boolean => {
+  return props.poem.language == 'zh'
+})
+
+const hasText = computed<boolean>(() : boolean => {
+  return props.poem.displayText.length > 0
+})
+
+const pinyinList = computed<string[]>(() : string[] => {
+  if (!isZh.value) return [] as string[]
+  const arr = props.poem.pinyin
+  return arr == null ? ([] as string[]) : arr
+})
+
+const rateInt = computed<number>(() : number => {
+  return Math.round(rate.value * 100)
+})
+
+const rateText = computed<string>(() : string => {
+  return rate.value.toFixed(2) + 'x'
+})
+
+const speakBtnText = computed<string>(() : string => {
+  if (!speaking.value) return '朗读全诗'
+  return paused.value ? '继续朗读' : '暂停朗读'
+})
+
+function setMode(m : string) : void {
+  mode.value = m
+}
+
+function onRateChanging(e : UniSliderChangeEvent) : void {
+  rate.value = e.detail.value / 100
+}
+
+function onRateChange(e : UniSliderChangeEvent) : void {
+  // 全局语速：写入本地偏好，后续所有朗读场景统一读取
+  rate.value = setTtsRate(e.detail.value / 100)
+}
+
+/** 多音字替换后的朗读文本（与展示文本逐位对齐） */
+function buildSpeechText() : string {
+  return poemSpeechText(props.poem)
+}
+
+/** 统计一行中需要朗读的汉字数（排除标点空白） */
+function countReadable(line : string) : number {
+  let n = 0
+  for (let i = 0; i < line.length; i++) {
+    if (!isPunctuation(line.charAt(i))) n += 1
+  }
+  return n
+}
+
+/** 从句子第 k 个汉字处截取剩余文本（保留其后标点） */
+function sliceFromChar(line : string, k : number) : string {
+  if (k <= 0) return line
+  let seq = 0
+  for (let i = 0; i < line.length; i++) {
+    const ch = line.charAt(i)
+    if (isPunctuation(ch)) continue
+    if (seq == k) return line.substring(i)
+    seq += 1
+  }
+  return ''
+}
+
+function buildSpeechChunks() : SpeechChunk[] {
+  const raw = buildSpeechText()
+  if (raw.length == 0) return [] as SpeechChunk[]
+  const list : SpeechChunk[] = [] as SpeechChunk[]
+
+  const title = props.poem.title.trim()
+  const meta = authorSpeech(props.poem.author, props.poem.dynasty)
+  if (title.length > 0) {
+    const bookName = title.startsWith('《') ? title : '《' + title + '》'
+    list.push({
+      text: meta.length > 0 ? bookName + '，' + meta : bookName,
+      count: 0,
+      seqOffset: -1,
+      isTitle: true,
+    } as SpeechChunk)
+  }
+
+  let offset = 0
+  const lines = raw.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim()
+    if (line.length == 0) continue
+    const cnt = countReadable(line)
+    list.push({
+      text: line,
+      count: cnt,
+      seqOffset: offset,
+      isTitle: false,
+    } as SpeechChunk)
+    offset += cnt
+  }
+  return list
+}
+
+function clearTick() : void {
+  if (tickTimer >= 0) {
+    clearInterval(tickTimer)
+    tickTimer = -1
+  }
+}
+
+function finishSpeak() : void {
+  clearTick()
+  speaking.value = false
+  paused.value = false
+  highlightSeq.value = -1
+  currentSeqOffset = -1
+  chunkIndex = -1
+  resumeLocal = 0
+}
+
+function startTick(baseSeq : number, count : number, token : number) : void {
+  clearTick()
+  if (count <= 0) return
+  let cursor = 0
+  highlightSeq.value = baseSeq
+  let per = Math.round(240 / (rate.value > 0 ? rate.value : 1))
+  if (per < 60) per = 60
+  if (per > 600) per = 600
+  tickTimer = setInterval(() => {
+    if (token != runToken) return
+    cursor += 1
+    if (cursor >= count) {
+      clearTick()
+      return
+    }
+    highlightSeq.value = baseSeq + cursor
+  }, per)
+}
+
+function playChunk(i : number) : void {
+  if (!speaking.value) return
+  chunkIndex = i
+  if (i < 0 || i >= chunks.length) {
+    stopTTS()
+    finishSpeak()
+    return
+  }
+  const c = chunks[i]
+  const token = runToken
+  let text = c.text
+  let offset = c.seqOffset
+  let readCount = c.count
+  if (!c.isTitle && offset >= 0 && resumeLocal > 0) {
+    text = sliceFromChar(text, resumeLocal)
+    offset += resumeLocal
+    readCount = c.count - resumeLocal
+  }
+  resumeLocal = 0
+  if (text.length == 0) {
+    playChunk(i + 1)
+    return
+  }
+  const lang = isZh.value ? 'zh-CN' : 'en-US'
+  if (c.isTitle) {
+    highlightSeq.value = -1
+    currentSeqOffset = -1
+    clearTick()
+  } else {
+    currentSeqOffset = offset
+    const n = readCount > 0 ? readCount : 0
+    startTick(offset, n, token)
+  }
+  speakText(text, lang, rate.value, () => {
+    if (token != runToken) return
+    clearTick()
+    playChunk(i + 1)
+  }, (msg : string) => {
+    if (token != runToken) return
+    clearTick()
+    finishSpeak()
+    uni.showToast({ title: msg, icon: 'none' })
+  })
+}
+
+function togglePoemSpeak() : void {
+  if (!speaking.value) {
+    if (props.poem.displayText.length == 0) return
+    // 每次开始朗读都读取最新全局语速
+    rate.value = getTtsRate()
+    stopTTS()
+    speakingTranslation.value = false
+    chunks = buildSpeechChunks()
+    if (chunks.length == 0) return
+    runToken += 1
+    resumeLocal = 0
+    speaking.value = true
+    paused.value = false
+    playChunk(0)
+    return
+  }
+  if (paused.value) {
+    paused.value = false
+    runToken += 1
+    playChunk(chunkIndex < 0 ? 0 : chunkIndex)
+    return
+  }
+  // 暂停：记录当前读到第几个字，继续时从该字接着读
+  const seq = highlightSeq.value
+  const idx = chunkIndex
+  runToken += 1
+  clearTick()
+  stopTTS()
+  if (idx >= 0 && idx < chunks.length && !chunks[idx].isTitle && seq >= 0) {
+    const local = seq - chunks[idx].seqOffset
+    chunkIndex = idx
+    resumeLocal = local > 0 ? local : 0
+  } else {
+    chunkIndex = seq >= 0 ? Math.max(idx, 0) : 1
+    resumeLocal = 0
+  }
+  paused.value = true
+}
+
+function stopAll() : void {
+  runToken += 1
+  stopTTS()
+  finishSpeak()
+}
+
+function toggleTranslationSpeak() : void {
+  if (speakingTranslation.value) {
+    stopTTS()
+    speakingTranslation.value = false
+    return
+  }
+  if (props.poem.translation.length == 0) return
+  rate.value = getTtsRate()
+  runToken += 1
+  stopTTS()
+  finishSpeak()
+  speakingTranslation.value = true
+  const token = runToken
+  speakText(props.poem.translation, 'zh-CN', rate.value, () => {
+    if (token != runToken) return
+    speakingTranslation.value = false
+  }, (msg : string) => {
+    if (token != runToken) return
+    speakingTranslation.value = false
+    uni.showToast({ title: msg, icon: 'none' })
+  })
+}
+
+function onChar(c : PoemChar) : void {
+  const fixes = props.poem.fixes
+  let contextPinyin = c.pinyin
+  let contextSay = ''
+  if (fixes != null) {
+    for (let i = 0; i < fixes.length; i++) {
+      if (fixes[i].index == c.globalIndex) {
+        contextPinyin = fixes[i].pinyin
+        contextSay = fixes[i].say
+        break
+      }
+    }
+  }
+  const payload : CharClickPayload = {
+    char: c.ch,
+    vocabularies: props.poem.vocabularies == null ? ([] as Vocabulary[]) : props.poem.vocabularies,
+    contextPinyin: contextPinyin,
+    contextSay: contextSay,
+  } as CharClickPayload
+  emit('charClick', payload)
+}
+
+onUnmounted(() : void => {
+  runToken += 1
+  clearTick()
+  stopTTS()
+})
+</script>
+
+<style>
+.poem-viewer {
+  width: 100%;
+}
+
+.pv-toolbar {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.pv-btn-stop {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  padding-left: 14px;
+  padding-right: 14px;
+  border-radius: 20px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e5e7eb;
+  background-color: #ffffff;
+  margin-left: 10px;
+}
+.pv-btn-stop-text {
+  color: #6b7280;
+  font-size: 12px;
+}
+.pv-btn-primary {
+  background-image: linear-gradient(135deg, #52c41a, #389e0d);
+  border-radius: 20px;
+  padding-top: 7px;
+  padding-bottom: 7px;
+  padding-left: 18px;
+  padding-right: 18px;
+}
+.pv-btn-primary.ghost {
+  background-image: none;
+  background-color: #f6ffed;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+}
+.pv-btn-primary-text {
+  color: #ffffff;
+  font-size: 13px;
+}
+.pv-btn-primary-text.ghost-text {
+  color: #389e0d;
+}
+.pv-rate {
+  flex-direction: row;
+  align-items: center;
+  flex: 1;
+  min-width: 150px;
+  margin-left: 10px;
+}
+.pv-rate-label {
+  font-size: 11px;
+  color: #9ca3af;
+  margin-right: 4px;
+}
+.pv-slider {
+  flex: 1;
+  margin-left: 4px;
+  margin-right: 4px;
+}
+.pv-rate-value {
+  font-size: 12px;
+  color: #389e0d;
+  width: 42px;
+  text-align: right;
+}
+
+.pv-alert {
+  margin-top: 10px;
+  background-color: #fffbe6;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #ffe58f;
+  border-radius: 5px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  padding-left: 10px;
+  padding-right: 10px;
+}
+.pv-alert-text {
+  font-size: 12px;
+  color: #ad8b00;
+}
+
+.pv-segmented {
+  flex-direction: row;
+  background-color: #f3f4f6;
+  border-radius: 6px;
+  padding: 2px;
+  margin-top: 12px;
+  margin-bottom: 12px;
+}
+.pv-seg-item {
+  flex: 1;
+  align-items: center;
+  padding-top: 7px;
+  padding-bottom: 7px;
+  border-radius: 5px;
+}
+.pv-seg-item.active {
+  background-color: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+.pv-seg-text {
+  font-size: 13px;
+  color: #6b7280;
+}
+.pv-seg-text-active {
+  color: #389e0d;
+  font-weight: bold;
+}
+
+.pv-view-wrap {
+  width: 100%;
+}
+
+.pv-plain {
+  font-family: KaiTi, STKaiti, serif;
+  background-color: #fafafa;
+  border-radius: 6px;
+  padding: 12px;
+  margin-top: 8px;
+}
+.pv-plain-text {
+  font-family: KaiTi, STKaiti, serif;
+  font-size: 16px;
+  line-height: 32px;
+  color: #1f2937;
+  text-align: center;
+}
+
+.pv-section {
+  margin-top: 14px;
+  border-top-width: 1px;
+  border-top-style: dashed;
+  border-top-color: #e5e7eb;
+  padding-top: 10px;
+}
+.pv-section-head {
+  flex-direction: row;
+  align-items: center;
+}
+.pv-section-title {
+  font-size: 13px;
+  font-weight: bold;
+  color: #1f2937;
+  margin-right: 8px;
+}
+.pv-btn-sm {
+  padding-top: 3px;
+  padding-bottom: 3px;
+  padding-left: 10px;
+  padding-right: 10px;
+  border-radius: 4px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #b7eb8f;
+  background-color: #ffffff;
+}
+.pv-btn-sm.ghost {
+  background-color: #f6ffed;
+}
+.pv-btn-sm-text {
+  font-size: 11px;
+  color: #389e0d;
+}
+.pv-section-body {
+  margin-top: 5px;
+  font-size: 13px;
+  color: #4b5563;
+  line-height: 23px;
+}
+</style>

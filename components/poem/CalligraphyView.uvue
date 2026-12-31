@@ -1,0 +1,194 @@
+<template>
+  <view class="calligraphy-wrap">
+    <view class="calligraphy-container">
+      <view v-for="(column, ci) in visible" :key="pageKey + '-' + ci" class="calligraphy-column">
+        <view
+          v-for="(c, i) in column.chars"
+          :key="'c' + ci + '-' + i"
+          class="calligraphy-cell"
+          :class="c.seq >= 0 && c.seq == highlightSeq ? 'reading' : ''"
+          @click="onChar(c)"
+        >
+          <text v-if="c.pinyin.length > 0" class="calligraphy-pinyin">{{ c.pinyin }}</text>
+          <text class="calligraphy-char">{{ c.ch }}</text>
+        </view>
+        <text v-if="column.punct.length > 0" class="calligraphy-punct">{{ column.punct }}</text>
+      </view>
+    </view>
+
+    <ViewPager :current="current" :total="total" @change="onPageChange" />
+  </view>
+</template>
+
+<script setup lang="uts">
+import { Poem } from '@/common/types.uts'
+import { PoemChar, PoemBlock, PoemRow, buildPoemBlocks } from '@/common/poem.uts'
+import ViewPager from './ViewPager.uvue'
+
+const emit = defineEmits(['charClick'])
+const props = defineProps({
+  poem: {
+    type: Object as PropType<Poem>,
+    required: true
+  },
+  pinyin: {
+    type: Array as PropType<string[]>,
+    default: () : string[] => [] as string[]
+  },
+  maxCharsPerColumn: {
+    type: Number,
+    default: 8
+  },
+  columnsPerPage: {
+    type: Number,
+    default: 8
+  },
+  highlightSeq: {
+    type: Number,
+    default: -1
+  }
+})
+
+const page = ref(0)
+
+const columns = computed<PoemRow[]>(() : PoemRow[] => {
+  const p = props.poem
+  if (p == null) return [] as PoemRow[]
+  const blocks = buildPoemBlocks(p.displayText, props.pinyin, props.maxCharsPerColumn)
+  const list : PoemRow[] = []
+  for (let i = 0; i < blocks.length; i++) {
+    for (let j = 0; j < blocks[i].rows.length; j++) list.push(blocks[i].rows[j])
+  }
+  return list
+})
+
+const pages = computed<PoemRow[][]>(() : PoemRow[][] => {
+  const cols = columns.value
+  const res : PoemRow[][] = []
+  const per = props.columnsPerPage
+  for (let i = 0; i < cols.length; i += per) {
+    let end = i + per
+    if (end > cols.length) end = cols.length
+    const pageRows : PoemRow[] = []
+    for (let k = i; k < end; k++) pageRows.push(cols[k])
+    res.push(pageRows)
+  }
+  return res
+})
+
+const total = computed<number>(() : number => {
+  const n = pages.value.length
+  return n > 1 ? n : 1
+})
+
+const current = computed<number>(() : number => {
+  const max = total.value - 1
+  return page.value > max ? max : page.value
+})
+
+const visible = computed<PoemRow[]>(() : PoemRow[] => {
+  const list = pages.value
+  const idx = current.value
+  if (idx < 0 || idx >= list.length) return [] as PoemRow[]
+  return list[idx]
+})
+
+const pageKey = computed<string>(() : string => {
+  const p = props.poem
+  const id = p == null ? '' : p.id.toString()
+  return id + '-' + current.value.toString()
+})
+
+watch((): number => props.poem.id, () => {
+  page.value = 0
+})
+
+watch((): number => props.highlightSeq, (seq : number) => {
+  if (seq == null || seq < 0) return
+  const list = pages.value
+  for (let i = 0; i < list.length; i++) {
+    const cols = list[i]
+    for (let c = 0; c < cols.length; c++) {
+      const chars = cols[c].chars
+      for (let k = 0; k < chars.length; k++) {
+        if (chars[k].seq == seq) {
+          if (i != page.value) page.value = i
+          return
+        }
+      }
+    }
+  }
+})
+
+function onPageChange(p : number) : void {
+  page.value = p
+}
+
+function onChar(c : PoemChar) : void {
+  emit('charClick', c)
+}
+</script>
+
+<style>
+.calligraphy-wrap {
+  width: 100%;
+}
+.calligraphy-container {
+  flex-direction: row-reverse;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  align-content: flex-start;
+  padding: 12px;
+  background-color: #fffdf6;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e8e0c8;
+  border-radius: 10px;
+  min-height: 210px;
+}
+.calligraphy-column {
+  align-items: center;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  padding-left: 4px;
+  padding-right: 4px;
+  margin-right: 10px;
+  border-right-width: 1px;
+  border-right-style: solid;
+  border-right-color: rgba(122, 106, 79, 0.12);
+}
+.calligraphy-cell {
+  align-items: center;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  padding-left: 3px;
+  padding-right: 3px;
+  border-radius: 4px;
+}
+.calligraphy-cell.reading {
+  background-color: #f6ffed;
+}
+.calligraphy-cell.reading .calligraphy-char {
+  color: #237804;
+}
+.calligraphy-char {
+  font-family: KaiTi, STKaiti, serif;
+  font-weight: normal;
+  font-size: 27px;
+  line-height: 34px;
+  color: #1f1a14;
+}
+.calligraphy-pinyin {
+  font-size: 8px;
+  color: #2e7d32;
+  line-height: 12px;
+}
+.calligraphy-punct {
+  font-family: KaiTi, STKaiti, serif;
+  font-weight: normal;
+  font-size: 27px;
+  line-height: 32px;
+  color: #1f1a14;
+  padding-bottom: 2px;
+}
+</style>

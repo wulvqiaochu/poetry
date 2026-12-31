@@ -1,0 +1,299 @@
+/**
+ * 诗词文本处理与展示辅助函数（与旧版 client-uni/src/lib/poem-helpers.js 对齐）
+ */
+import { Poem } from './types.uts'
+
+/** 朗读用文本：按多音字校正表替换为同音字，长度与 displayText 逐字对齐（便于高亮同步） */
+export function poemSpeechText(poem : Poem) : string {
+  const raw = poem.displayText
+  const fixes = poem.fixes
+  if (fixes == null || fixes.length == 0) return raw
+  const chars : string[] = []
+  for (let i = 0; i < raw.length; i++) chars.push(raw.charAt(i))
+  for (let i = 0; i < fixes.length; i++) {
+    const f = fixes[i]
+    if (f.index >= 0 && f.index < chars.length) chars[f.index] = f.say
+  }
+  let out = ''
+  for (let i = 0; i < chars.length; i++) out += chars[i]
+  return out
+}
+
+/** 单个汉字/字符单元（用于字卡与书法格） */
+export type PoemChar = {
+  ch : string
+  pinyin : string
+  index : number
+  globalIndex : number
+  seq : number
+}
+
+/** 一行（字卡）或一列（书法） */
+export type PoemRow = {
+  chars : PoemChar[]
+  punct : string
+}
+
+/** 一个句子块 */
+export type PoemBlock = {
+  line : string
+  rows : PoemRow[]
+}
+
+const PUNCT_CHARS = "，。、；：！？…—「」『』《》（）.,;:!?\"'“”‘’ \t\r"
+const PAUSE_CHARS = "，。、；：！？…—,;:!?"
+
+export function isPunctuation(ch : string) : boolean {
+  if (ch.length == 0) return true
+  return PUNCT_CHARS.includes(ch)
+}
+
+export function isPause(ch : string) : boolean {
+  return PAUSE_CHARS.includes(ch)
+}
+
+/**
+ * 将诗句按停顿标点断行为若干展示行
+ * @param src 诗句文本（优先使用带标点的 ttsText）
+ * @param maxLines 最多展示行数，超出时末尾追加「……」
+ */
+export function splitPoemLines(src : string, maxLines : number) : string[] {
+  const lines : string[] = []
+  const s = src.trim()
+  if (s.length == 0) return lines
+  const marks = "，。！？；\n"
+  let buf = ""
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charAt(i)
+    if (ch == '\r') continue
+    buf += ch
+    if (marks.includes(ch)) {
+      const seg = buf.trim()
+      if (seg.length > 0) lines.push(seg)
+      buf = ""
+    }
+  }
+  const tail = buf.trim()
+  if (tail.length > 0) lines.push(tail)
+  if (lines.length <= maxLines) return lines
+
+  const result : string[] = []
+  for (let i = 0; i < maxLines; i++) result.push(lines[i])
+  result.push("……")
+  return result
+}
+
+/** 按停顿号断行展示，最多 4 行（旧版首页每日推荐规则） */
+export function splitDailyLines(src : string) : string[] {
+  const s = src.trim()
+  const lines : string[] = []
+  if (s.length == 0) return lines
+  let buf = ""
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charAt(i)
+    if (ch == '\r') continue
+    buf += ch
+    if (ch == '\n' || isPause(ch)) {
+      const seg = buf.trim()
+      if (seg.length > 0) lines.push(seg)
+      buf = ""
+    }
+  }
+  const tail = buf.trim()
+  if (tail.length > 0) lines.push(tail)
+  const result : string[] = []
+  const max = 4
+  const n = lines.length > max ? max : lines.length
+  for (let i = 0; i < n; i++) result.push(lines[i])
+  if (lines.length > max) result.push('……')
+  return result
+}
+
+/** 作者行：唐 · 李白 */
+export function authorLine(author : string, dynasty : string) : string {
+  const a = author.trim()
+  const d = dynasty.trim()
+  if (a.length > 0 && d.length > 0) return d + ' · ' + a
+  return a.length > 0 ? a : d
+}
+
+/** 作者朝代用逗号连接（用于朗读段） */
+export function authorSpeech(author : string, dynasty : string) : string {
+  let a = author.trim()
+  // 多音字人名纠正：岑参读 cén shēn
+  if (a == '岑参') a = '岑深'
+  const d = dynasty.trim()
+  if (a.length > 0 && d.length > 0) return d + '，' + a
+  return a.length > 0 ? a : d
+}
+
+/** 难度文案 */
+export function levelLabel(level : string) : string {
+  if (level == 'Beginner') return '入门'
+  if (level == 'Intermediate') return '进阶'
+  if (level == 'Advanced') return '高阶'
+  return level
+}
+
+/** 难度标签样式 class（旧版搜索/列表使用原始 level 文案 + 颜色） */
+export function levelTagClass(level : string) : string {
+  if (level == 'Beginner') return 'tag-lv-green'
+  if (level == 'Intermediate') return 'tag-lv-gold'
+  if (level == 'Advanced') return 'tag-lv-red'
+  return 'tag-lv-default'
+}
+
+/** 语言文案 */
+export function langLabel(lang : string) : string {
+  if (lang == 'en') return 'English'
+  return '中文'
+}
+
+/** 语言标签样式 class */
+export function langTagClass(lang : string) : string {
+  if (lang == 'en') return 'tag-lang-blue'
+  return 'tag-lang-volcano'
+}
+
+/** 数字转字符串（避免模板中隐式转换差异） */
+export function numStr(n : number) : string {
+  return n.toString()
+}
+
+/**
+ * 把整首诗切成「句子块 → 停顿行」两级结构，供教学卡片与书法典雅共用。
+ */
+export function buildPoemBlocks(text : string, pinyinList : string[], maxCharsPerRow : number) : PoemBlock[] {
+  const blocks : PoemBlock[] = []
+  const rawLines = text.split('\n')
+  const allPinyin = pinyinList
+  let offset = 0
+  let seq = 0
+
+  for (let li = 0; li < rawLines.length; li++) {
+    const raw = rawLines[li]
+    const line = raw.trim()
+    const lead = raw.length - raw.trimStart().length
+    const lineStart = offset
+    const linePinyinStart = offset + lead
+    offset += raw.length + 1
+    if (line.length == 0) continue
+
+    const rows : PoemRow[] = []
+    let current : PoemChar[] = []
+
+    const flush = (punct : string) : void => {
+      if (current.length == 0) {
+        if (punct.length > 0 && rows.length > 0) {
+          rows[rows.length - 1].punct = rows[rows.length - 1].punct + punct
+        }
+        return
+      }
+      let lastIndex = -1
+      for (let i = 0; i < current.length; i += maxCharsPerRow) {
+        let end = i + maxCharsPerRow
+        if (end > current.length) end = current.length
+        const slice : PoemChar[] = []
+        for (let k = i; k < end; k++) slice.push(current[k])
+        rows.push({ chars: slice, punct: '' } as PoemRow)
+        lastIndex = rows.length - 1
+      }
+      if (punct.length > 0 && lastIndex >= 0) rows[lastIndex].punct = punct
+      current = [] as PoemChar[]
+    }
+
+    for (let i = 0; i < line.length; i++) {
+      const ch = line.charAt(i)
+      if (isPause(ch)) {
+        flush(ch)
+        continue
+      }
+      if (isPunctuation(ch)) continue
+      const pyIdx = linePinyinStart + i
+      const py = (pyIdx >= 0 && pyIdx < allPinyin.length) ? allPinyin[pyIdx] : ''
+      current.push({
+        ch: ch,
+        pinyin: py,
+        index: i,
+        globalIndex: lineStart + lead + i,
+        seq: seq,
+      } as PoemChar)
+      seq += 1
+    }
+    flush('')
+
+    if (rows.length > 0) blocks.push({ line: line, rows: rows } as PoemBlock)
+  }
+  return blocks
+}
+
+/**
+ * 按「行数」把句子块分页，尽量保持整句完整，不把一句拆到两页。
+ */
+export function paginatePoemBlocks(blocks : PoemBlock[], maxRowsPerPage : number) : PoemBlock[][] {
+  const pages : PoemBlock[][] = []
+  let page : PoemBlock[] = []
+  let count = 0
+
+  const flushPage = () : void => {
+    if (page.length > 0) {
+      pages.push(page)
+      page = [] as PoemBlock[]
+      count = 0
+    }
+  }
+
+  for (let bi = 0; bi < blocks.length; bi++) {
+    const block = blocks[bi]
+    const chunks : PoemBlock[] = []
+    if (block.rows.length <= maxRowsPerPage) {
+      chunks.push(block)
+    } else {
+      for (let i = 0; i < block.rows.length; i += maxRowsPerPage) {
+        let end = i + maxRowsPerPage
+        if (end > block.rows.length) end = block.rows.length
+        const rows : PoemRow[] = []
+        for (let k = i; k < end; k++) rows.push(block.rows[k])
+        chunks.push({ line: block.line, rows: rows } as PoemBlock)
+      }
+    }
+    for (let ci = 0; ci < chunks.length; ci++) {
+      const chunk = chunks[ci]
+      if (count + chunk.rows.length > maxRowsPerPage) flushPage()
+      page.push(chunk)
+      count += chunk.rows.length
+    }
+  }
+  flushPage()
+  if (pages.length == 0) pages.push([] as PoemBlock[])
+  return pages
+}
+
+/** 去掉 Markdown 标记，得到纯文本简介 */
+export function cleanMarkdown(md : string) : string {
+  if (md.length == 0) return ''
+  let s = md.replace(/\r/g, '')
+  s = s.replace(/\*\*/g, '').replace(/__/g, '').replace(/`/g, '')
+  s = s.replace(/>/g, '')
+  const out : string[] = []
+  const lines = s.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    let ln = lines[i].trim()
+    if (ln.startsWith('#')) {
+      let k = 0
+      while (k < ln.length && ln.charAt(k) == '#') k++
+      ln = ln.substring(k).trim()
+    }
+    if (ln.startsWith('- ') || ln.startsWith('* ')) ln = ln.substring(2).trim()
+    out.push(ln)
+  }
+  let res = ''
+  for (let i = 0; i < out.length; i++) {
+    if (out[i].length == 0) {
+      if (res.length > 0 && !res.endsWith('\n')) res += '\n'
+    } else {
+      res += out[i] + '\n'
+    }
+  }
+  return res.trim()
+}

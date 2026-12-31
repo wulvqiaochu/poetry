@@ -1,0 +1,68 @@
+{
+	"pages": [
+		{
+			"path": "pages/splash/index",
+			"style": {
+				"navigationStyle": "custom",
+				"backgroundColor": "#d9f1ff"
+			}
+		},
+		{
+			"path": "pages/home/index",
+			"style": {
+				"navigationBarTitleText": "游鹍",
+				"navigationStyle": "custom"
+			}
+		},
+		{
+			"path": "pages/courses/index",
+			"style": {
+				"navigationBarTitleText": "学习"
+			}
+		},
+		{
+			"path": "pages/course-detail/index",
+			"style": {
+				"navigationBarTitleText": "学习详情"
+			}
+		},
+		{
+			"path": "pages/lesson-detail/index",
+			"style": {
+				"navigationBarTitleText": "资源详情"
+			}
+		},
+		{
+			"path": "pages/explore/index",
+			"style": {
+				"navigationBarTitleText": "寻找知识"
+			}
+		}
+	],
+	"globalStyle": {
+		"navigationBarTextStyle": "black",
+		"navigationBarTitleText": "游鹍",
+		"navigationBarBackgroundColor": "#f8faf6",
+		"backgroundColor": "#f8faf6"
+	},
+	"tabBar": {
+		"color": "#9ca3af",
+		"selectedColor": "#2e7d32",
+		"backgroundColor": "#ffffff",
+		"borderStyle": "black",
+		"list": [
+			{
+				"pagePath": "pages/home/index",
+				"text": "首页",
+				"iconPath": "static/icons/tab-home.png",
+				"selectedIconPath": "static/icons/tab-home-active.png"
+			},
+			{
+				"pagePath": "pages/courses/index",
+				"text": "学习",
+				"iconPath": "static/icons/tab-courses.png",
+				"selectedIconPath": "static/icons/tab-courses-active.png"
+			}
+		]
+	}
+}
